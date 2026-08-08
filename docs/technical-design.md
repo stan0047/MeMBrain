@@ -1,0 +1,522 @@
+# memBrain Technical Design
+
+> **Technical Design v0.4 — Transaction Boundary Locked**
+
+**Former/internal project name:** MEMBRANE
+
+## 1. Executive Decision
+
+The transaction boundary is explicit:
+
+- Agents reason and inspect state through the **CockroachDB Cloud Managed MCP Server**.
+- memBrain's authoritative multi-statement consistency operations use a **direct PostgreSQL-compatible SQL connection** to the same CockroachDB cluster.
+
+Independent MCP calls are **not** assumed to form one ACID transaction.
+
+> **Agents use tools. memBrain's consistency layer enforces atomic state transitions.**
+
+## 2. Core Invariants
+
+### Decision invariant
+
+> No committed decision may remain actionable if a required belief was invalidated before the decision became actionable.
+
+### Execution invariant
+
+> An action may transition to `executed` only when its decision is `approved` and every required belief is `active` at the execution validation point.
+
+### History invariant
+
+> Revisions and dependencies are preserved as immutable provenance. Current state changes do not erase what happened.
+
+## 3. Architecture
+
+```mermaid
+flowchart TD
+    subgraph AWS["AWS"]
+        BR["Amazon Bedrock<br/>Reasoning + Embeddings"]
+        W["Agent Worker<br/>Python / Lambda / ECS"]
+    end
+
+    subgraph CRDB["CockroachDB Cloud"]
+        MCP["Managed MCP Server"]
+        SQL["Direct SQL Transaction Layer"]
+        DB["Canonical memBrain State"]
+        V["Distributed Vector Index"]
+    end
+
+    W --> BR
+    W -->|Agent-facing queries| MCP
+    W -->|Consistency-critical transactions| SQL
+    MCP --> DB
+    SQL --> DB
+    DB --> V
+```
+
+## 4. Responsibility Separation
+
+| Component | Responsibility |
+|---|---|
+| Agent | Observe, reason, propose decisions |
+| Amazon Bedrock | Evaluate semantic contradiction |
+| Vector search | Find candidate related beliefs |
+| Managed MCP Server | Agent-facing CockroachDB interaction |
+| Direct SQL layer | Atomic consistency-critical state transitions |
+| CockroachDB | Canonical state + transactions + vector indexing |
+| Dependency layer | Track belief → decision relationships |
+| Action guard | Prevent execution from stale prerequisites |
+
+Vector search does not determine truth. Bedrock does not directly mutate canonical state. MCP calls are not assumed to constitute a multi-statement transaction.
+
+## 5. Data Model
+
+The MVP uses six core tables.
+
+### `beliefs`
+
+```text
+id
+statement
+confidence
+status
+version
+embedding
+created_at
+updated_at
+```
+
+MVP states: `active`, `revised`.
+
+### `evidence`
+
+```text
+id
+belief_id
+content
+supports
+source
+agent_id
+created_at
+```
+
+### `belief_revisions`
+
+```text
+id
+belief_id
+evidence_id
+previous_confidence
+new_confidence
+previous_status
+new_status
+reason
+agent_id
+created_at
+```
+
+### `decisions`
+
+```text
+id
+description
+status
+created_by_agent
+created_at
+updated_at
+```
+
+MVP states:
+
+- `proposed`
+- `approved`
+- `invalid`
+- `executed`
+
+There is no ambiguous `invalid/review_required` state in the MVP.
+
+### `dependencies`
+
+```text
+belief_id
+decision_id
+dependency_type
+created_at
+```
+
+### `actions`
+
+```text
+id
+decision_id
+status
+execution_ref
+executed_at
+created_at
+updated_at
+```
+
+## 6. Contradiction Pipeline
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant M as MCP
+    participant V as Vector Search
+    participant B as Bedrock
+    participant T as SQL Transaction
+    participant DB as CockroachDB
+
+    A->>M: Read current state
+    A->>V: Search related beliefs
+    V-->>A: Candidate beliefs
+    A->>B: Belief + new evidence
+    B-->>A: Contradiction judgment
+    A->>T: Request revision
+    T->>DB: Atomic revision transaction
+    DB-->>T: Commit / retryable error
+    T-->>A: New canonical state
+```
+
+## 7. Bedrock Contract
+
+Bedrock performs semantic judgment only.
+
+```json
+{
+  "contradicts": true,
+  "reason": "Latency began before Deploy 742 occurred."
+}
+```
+
+### MVP simplification
+
+Contradiction strength is not modeled.
+
+A confirmed contradiction follows a deterministic policy:
+
+```text
+0.85 -> 0.15
+active -> revised
+```
+
+Bedrock does not provide a confidence magnitude.
+
+## 8. Authoritative Revision Transaction
+
+The complete revision executes through one direct SQL transaction:
+
+```text
+BEGIN
+
+1. Read belief and current version/state
+2. Insert new evidence
+3. Update belief confidence/status/version
+4. Insert belief_revisions history
+5. Find explicit dependent decisions
+6. Mark affected decisions invalid
+
+COMMIT
+```
+
+On a retryable serialization failure:
+
+```text
+ROLLBACK
+   |
+restart complete transaction
+   |
+re-read canonical state
+   |
+re-evaluate operation
+```
+
+Never continue a retry using stale in-memory state.
+
+## 9. Decision Approval Transaction
+
+A proposed decision must validate prerequisite beliefs before approval.
+
+Conceptual SQL:
+
+```sql
+UPDATE decisions d
+SET
+    status = 'approved',
+    updated_at = now()
+WHERE d.id = $decision_id
+  AND d.status = 'proposed'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM dependencies dep
+      JOIN beliefs b ON b.id = dep.belief_id
+      WHERE dep.decision_id = d.id
+        AND b.status <> 'active'
+  );
+```
+
+Check the affected-row count. Zero means approval failed because prerequisites were no longer valid.
+
+## 10. Action Execution Guard
+
+Execution uses a final consistency check:
+
+```text
+BEGIN
+
+1. Read decision state
+2. Read required beliefs
+3. Verify decision = approved
+4. Verify every required belief = active
+5. Transition action -> executed
+
+COMMIT
+```
+
+The external action may be simulated in the MVP. The database authorization boundary is real.
+
+## 11. Concurrency Protocol
+
+CockroachDB's serializable transaction model is the consistency substrate.
+
+Two valid serializations exist.
+
+### Ordering A
+
+```text
+Decision commits
+       |
+Belief revision commits
+       |
+Dependent decision becomes invalid
+```
+
+### Ordering B
+
+```text
+Belief revision commits
+       |
+Decision transaction conflicts / revalidates
+       |
+Retry reads revised belief
+       |
+Stale decision is never approved
+```
+
+Invalid outcome:
+
+```text
+Belief revised
+      +
+stale decision silently remains actionable
+```
+
+## 12. Golden Concurrency Test
+
+Use two real database connections. Do not attempt to simulate transaction concurrency through independent MCP calls.
+
+Sequence:
+
+1. Seed B1: `Deploy 742 caused the outage`, confidence `0.85`, status `active`, version `7`.
+2. Agent B begins a direct SQL transaction.
+3. Agent B reads B1.
+4. Agent B prepares a rollback decision dependent on B1.
+5. Pause Agent B.
+6. Agent C begins the revision transaction.
+7. Agent C records contradictory evidence.
+8. Agent C revises B1 and commits.
+9. Agent B resumes.
+10. If B receives a retryable serialization error, restart B from the beginning.
+11. B re-reads canonical state.
+12. B refuses to approve the stale rollback.
+
+Assertions:
+
+- B1 is revised.
+- Contradicting evidence exists exactly once.
+- Revision history exists.
+- No stale decision is approved.
+- Every committed decision is valid under final state or explicitly invalid.
+- Retry starts from fresh canonical state.
+- No silently actionable stale decision exists.
+
+## 13. Counterfactual Blast Radius
+
+Dependencies are explicit.
+
+```text
+B17: Deploy 742 caused outage
+          |
+          | depends_on
+          v
+D42: Rollback Deploy 742
+```
+
+After revision:
+
+```text
+B17 -> REVISED
+D42 -> INVALID
+```
+
+The dependency remains as historical provenance.
+
+The MVP deliberately avoids LLM-inferred dependency graphs.
+
+## 14. Vector Index Strategy
+
+Vector search is a candidate-retrieval mechanism.
+
+It answers:
+
+> Which existing beliefs are semantically related to this new evidence?
+
+It does not answer:
+
+> Which belief is true?
+
+Use the vector-index syntax supported by the deployed CockroachDB version and the exact embedding dimension produced by the selected Bedrock embedding model.
+
+Do not blindly copy outdated vector DDL.
+
+## 15. Managed MCP Server Strategy
+
+The Managed MCP Server is a required, load-bearing hackathon integration.
+
+Use the tools actually exposed by the current Cloud configuration.
+
+Do not assume a specific tool name without inspecting the live configuration.
+
+Do not claim multiple independent MCP calls are one atomic transaction.
+
+Where explicit multi-statement transaction control is required, use the direct SQL connection to the same CockroachDB cluster.
+
+## 16. Reincarnation
+
+Reincarnation is a secondary demonstration:
+
+```text
+Agent A
+   |
+creates / revises state
+   |
+terminates
+   |
+Agent D starts with no local memory
+   |
+queries canonical state
+   |
+reconstructs world model
+   |
+continues
+```
+
+The product is the durable shared world model. Agent death is merely the proof.
+
+## 17. Demo Narrative
+
+```mermaid
+flowchart LR
+    A["Agent A<br/>Observe"] --> B["Belief<br/>85%"]
+    B --> D["Decision<br/>Rollback"]
+    E["Agent C<br/>New Evidence"] --> R["Bedrock<br/>Contradiction"]
+    R --> T["Atomic Revision"]
+    T --> B2["Belief<br/>15% / Revised"]
+    B2 --> X["Blast Radius"]
+    X --> D2["Decision<br/>Invalid"]
+    D2 --> G["Action Guard"]
+    G --> N["No stale execution"]
+```
+
+Demo sequence:
+
+1. Agent A believes Deploy 742 caused the outage.
+2. Agent B proposes a rollback dependent on that belief.
+3. Agent C receives evidence that latency began before deployment.
+4. Vector retrieval finds the relevant belief.
+5. Bedrock performs the real contradiction judgment.
+6. memBrain executes the revision transaction.
+7. The dependent rollback becomes invalid.
+8. The concurrency test demonstrates stale approval cannot silently win.
+9. Agent A is terminated.
+10. A successor reconstructs the corrected state.
+
+## 18. Scope Guardrails
+
+### Included
+
+- One simulated infrastructure scenario.
+- 2–3 agents.
+- One primary contradiction.
+- Explicit dependencies.
+- One real concurrency test.
+- Deterministic revision policy.
+- Minimal UI.
+- Agent termination/reconstruction demonstration.
+
+### Excluded
+
+- Probabilistic belief networks.
+- Trust graphs.
+- Large agent swarms.
+- LLM-inferred dependency graphs.
+- Multi-region failure simulation.
+- Autonomous production remediation.
+
+## 19. Priority Levels
+
+### P0 — Must work
+
+- Schema
+- Vector candidate retrieval
+- Bedrock contradiction judgment
+- Revision transaction
+- Dependency invalidation
+- Decision approval guard
+- Action execution guard
+- Concurrency test
+- Serialization retry handling
+
+### P1 — Strong demo
+
+- Managed MCP agent flow
+- Blast-radius UI
+- Revision timeline
+- Agent termination/reconstruction
+- Clean README and demo
+
+### P2 — Optional
+
+- Lambda/ECS deployment polish
+- Advanced visualization
+- Additional CockroachDB tools
+- Larger agent count
+- Multi-region scenarios
+
+## 20. Eight-Day Plan
+
+| Day | Goal |
+|---|---|
+| 1 | Cluster, MCP verification, repository foundation, migrations, Bedrock access |
+| 2 | Direct SQL transaction layer, retry wrapper, revision/approval/action guards |
+| 3 | Embeddings, vector search, Bedrock contract, MCP agent flow |
+| 4 | Golden concurrent decision-vs-revision test |
+| 5 | Blast radius, revision timeline, reincarnation |
+| 6 | Minimal UI |
+| 7 | Hardening and clean-checkout testing |
+| 8 | README, architecture diagram, video, Devpost, final reproducibility test |
+
+## 21. Technical Claims
+
+We will claim:
+
+- CockroachDB provides the durable transactional substrate for the shared world model.
+- memBrain uses serializable transactions and application-level retry handling.
+- Managed MCP provides agent-facing database integration.
+- CockroachDB vector indexing provides semantic candidate retrieval without a separate vector database.
+- memBrain combines semantic belief revision, explicit dependencies, and transactional action guards.
+
+We will **not** claim that CockroachDB is the only database capable of transactions, that MCP itself provides the entire revision transaction, that vector similarity determines truth, or that Bedrock guarantees logically correct contradiction detection.
+
+## 22. Final Thesis
+
+> **memBrain maintains a shared, evolving world model for autonomous agents—where beliefs have evidence, decisions have dependencies, and concurrent agents cannot silently disagree about reality or execute actions whose epistemic prerequisites are no longer valid.**
