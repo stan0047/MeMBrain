@@ -11,8 +11,8 @@ from membrain.reasoning import (
 
 # Skip all tests in this module unless AWS credentials are available
 pytestmark = pytest.mark.skipif(
-    not os.getenv("AWS_ACCESS_KEY_ID") or not os.getenv("BEDROCK_REASONING_MODEL_ID"),
-    reason="AWS credentials and BEDROCK_REASONING_MODEL_ID not configured; skipping live Bedrock integration tests"
+    not (os.getenv("AWS_ACCESS_KEY_ID") or os.getenv("AWS_BEARER_TOKEN_BEDROCK")) or not os.getenv("BEDROCK_REASONING_MODEL_ID"),
+    reason="AWS credentials (AWS_ACCESS_KEY_ID or AWS_BEARER_TOKEN_BEDROCK) and BEDROCK_REASONING_MODEL_ID not configured; skipping live Bedrock integration tests"
 )
 
 

@@ -119,6 +119,14 @@ EVIDENCE: {evidence_content}
 
 Does the evidence contradict the belief? Respond with ONLY the JSON object."""
     
+    def _build_invoke_prompt(self, belief_statement: str, evidence_content: str) -> str:
+        """Build the prompt for InvokeModel API (Anthropic format)."""
+        return f"""{self.system_prompt}
+
+Human: {self._build_prompt(belief_statement, evidence_content)}
+
+Assistant:"""
+    
     def _parse_response(self, response_text: str) -> ContradictionAssessment:
         """Parse and validate the model's JSON response."""
         try:
@@ -177,28 +185,61 @@ Does the evidence contradict the belief? Respond with ONLY the JSON object."""
         if not evidence_content.strip():
             raise ValidationError("evidence_content cannot be empty")
         
+        # Try Converse API first (newer API)
+        try:
+            return self._evaluate_with_converse(belief_statement, evidence_content)
+        except ClientError as e:
+            error_code = e.response.get("Error", {}).get("Code", "")
+            # If Converse not supported, fall back to InvokeModel
+            if error_code in ("ValidationException", "AccessDeniedException", "UnsupportedOperationException"):
+                return self._evaluate_with_invoke(belief_statement, evidence_content)
+            raise ReasoningError(f"Bedrock API call failed: {e}") from e
+        except BotoCoreError as e:
+            raise ReasoningError(f"Bedrock API call failed: {e}") from e
+    
+    def _evaluate_with_converse(self, belief_statement: str, evidence_content: str) -> ContradictionAssessment:
+        """Evaluate using the Converse API."""
         prompt = self._build_prompt(belief_statement, evidence_content)
         
-        try:
-            # Use Converse API for structured output support
-            response = self._client.converse(
-                modelId=self.model_id,
-                messages=[
-                    {"role": "user", "content": [{"text": prompt}]}
-                ],
-                system=[{"text": self.system_prompt}],
-                inferenceConfig={
-                    "temperature": 0.0,  # Deterministic for MVP
-                    "maxTokens": 500
-                }
-            )
-            
-            # Extract response text
-            response_text = response["output"]["message"]["content"][0]["text"]
-            
-        except (BotoCoreError, ClientError) as e:
-            raise ReasoningError(f"Bedrock API call failed: {e}") from e
+        response = self._client.converse(
+            modelId=self.model_id,
+            messages=[
+                {"role": "user", "content": [{"text": prompt}]}
+            ],
+            system=[{"text": self.system_prompt}],
+            inferenceConfig={
+                "temperature": 0.0,
+                "maxTokens": 500
+            }
+        )
         
+        response_text = response["output"]["message"]["content"][0]["text"]
+        return self._parse_response(response_text)
+    
+    def _evaluate_with_invoke(self, belief_statement: str, evidence_content: str) -> ContradictionAssessment:
+        """Evaluate using the InvokeModel API (Anthropic format)."""
+        prompt = self._build_invoke_prompt(belief_statement, evidence_content)
+        
+        # Anthropic request format for InvokeModel
+        request_body = {
+            "anthropic_version": "bedrock-2023-05-31",
+            "max_tokens": 500,
+            "temperature": 0.0,
+            "messages": [
+                {"role": "user", "content": prompt}
+            ]
+        }
+        
+        response = self._client.invoke_model(
+            modelId=self.model_id,
+            body=json.dumps(request_body),
+            contentType="application/json",
+            accept="application/json"
+        )
+        
+        response_body = json.loads(response["body"].read())
+        # Anthropic response format: {"content": [{"text": "..."}], ...}
+        response_text = response_body["content"][0]["text"]
         return self._parse_response(response_text)
 
 
