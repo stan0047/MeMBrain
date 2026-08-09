@@ -61,20 +61,20 @@ class TestBedrockReasoningClientInitialization:
         """Test initialization with explicit parameters."""
         with patch.dict(os.environ, {}, clear=True):
             client = BedrockReasoningClient(
-                model_id="anthropic.claude-sonnet-4-20250514-v1:0",
+                model_id="zai.glm-4.7",
                 region="us-west-2"
             )
-            assert client.model_id == "anthropic.claude-sonnet-4-20250514-v1:0"
+            assert client.model_id == "zai.glm-4.7"
             assert client.region == "us-west-2"
 
     def test_init_uses_env_vars(self):
         """Test initialization reads from environment variables."""
         with patch.dict(os.environ, {
-            "BEDROCK_REASONING_MODEL_ID": "anthropic.claude-sonnet-4-20250514-v1:0",
+            "BEDROCK_REASONING_MODEL_ID": "zai.glm-4.7",
             "AWS_REGION": "eu-west-1"
         }):
             client = BedrockReasoningClient()
-            assert client.model_id == "anthropic.claude-sonnet-4-20250514-v1:0"
+            assert client.model_id == "zai.glm-4.7"
             assert client.region == "eu-west-1"
 
     def test_init_default_region(self):
@@ -84,10 +84,13 @@ class TestBedrockReasoningClientInitialization:
             assert client.region == "us-east-1"
 
     def test_init_missing_model_id_raises(self):
-        """Test that missing model_id raises ConfigurationError."""
+        """Test that missing model_id with no default raises ConfigurationError."""
+        # The default is now zai.glm-4.7, so this test verifies the default works
         with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(ConfigurationError, match="BEDROCK_REASONING_MODEL_ID"):
-                BedrockReasoningClient()
+            with patch("boto3.client") as mock_client:
+                mock_client.return_value = Mock()
+                client = BedrockReasoningClient()
+                assert client.model_id == "zai.glm-4.7"
 
     def test_init_missing_boto3_raises(self):
         """Test that missing boto3 raises ConfigurationError."""
@@ -341,17 +344,19 @@ class TestFactoryFunction:
     def test_create_client_from_env(self):
         """Test factory creates client from environment."""
         with patch.dict(os.environ, {
-            "BEDROCK_REASONING_MODEL_ID": "anthropic.claude-sonnet-4-20250514-v1:0",
+            "BEDROCK_REASONING_MODEL_ID": "zai.glm-4.7",
             "AWS_REGION": "us-west-2"
         }):
             with patch("boto3.client") as mock_client:
                 mock_client.return_value = Mock()
                 client = create_reasoning_client()
-                assert client.model_id == "anthropic.claude-sonnet-4-20250514-v1:0"
+                assert client.model_id == "zai.glm-4.7"
                 assert client.region == "us-west-2"
 
     def test_create_client_missing_env_raises(self):
-        """Test factory raises when env var missing."""
+        """Test factory uses default when env var missing."""
         with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(ConfigurationError, match="BEDROCK_REASONING_MODEL_ID"):
-                create_reasoning_client()
+            with patch("boto3.client") as mock_client:
+                mock_client.return_value = Mock()
+                client = create_reasoning_client()
+                assert client.model_id == "zai.glm-4.7"

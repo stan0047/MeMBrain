@@ -91,7 +91,7 @@ class BedrockReasoningClient:
             region: AWS region (e.g., 'us-east-1'). Defaults to AWS_REGION env var.
             system_prompt: Custom system prompt. Defaults to built-in prompt.
         """
-        self.model_id = model_id or os.getenv("BEDROCK_REASONING_MODEL_ID")
+        self.model_id = model_id or os.getenv("BEDROCK_REASONING_MODEL_ID", "zai.glm-4.7")
         self.region = region or os.getenv("AWS_REGION", "us-east-1")
         self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
         
@@ -120,12 +120,8 @@ EVIDENCE: {evidence_content}
 Does the evidence contradict the belief? Respond with ONLY the JSON object."""
     
     def _build_invoke_prompt(self, belief_statement: str, evidence_content: str) -> str:
-        """Build the prompt for InvokeModel API (Anthropic format)."""
-        return f"""{self.system_prompt}
-
-Human: {self._build_prompt(belief_statement, evidence_content)}
-
-Assistant:"""
+        """Build the prompt for InvokeModel API (GLM format)."""
+        return self._build_prompt(belief_statement, evidence_content)
     
     def _parse_response(self, response_text: str) -> ContradictionAssessment:
         """Parse and validate the model's JSON response."""
@@ -217,17 +213,14 @@ Assistant:"""
         return self._parse_response(response_text)
     
     def _evaluate_with_invoke(self, belief_statement: str, evidence_content: str) -> ContradictionAssessment:
-        """Evaluate using the InvokeModel API (Anthropic format)."""
+        """Evaluate using the InvokeModel API (GLM format)."""
         prompt = self._build_invoke_prompt(belief_statement, evidence_content)
         
-        # Anthropic request format for InvokeModel
+        # GLM request format for InvokeModel
         request_body = {
-            "anthropic_version": "bedrock-2023-05-31",
+            "prompt": prompt,
             "max_tokens": 500,
             "temperature": 0.0,
-            "messages": [
-                {"role": "user", "content": prompt}
-            ]
         }
         
         response = self._client.invoke_model(
@@ -238,8 +231,11 @@ Assistant:"""
         )
         
         response_body = json.loads(response["body"].read())
-        # Anthropic response format: {"content": [{"text": "..."}], ...}
-        response_text = response_body["content"][0]["text"]
+        # GLM response format: {"text": "...", ...}
+        response_text = response_body.get("text", response_body.get("content", ""))
+        if isinstance(response_text, list):
+            # Handle array format
+            response_text = response_text[0].get("text", "") if response_text else ""
         return self._parse_response(response_text)
 
 
