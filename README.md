@@ -233,6 +233,83 @@ The most important engineering milestone is the **golden concurrency test**:
 
 > Two agents concurrently interact with related state, and the final database state never permits a stale decision to remain silently actionable.
 
+### Database Connection
+
+Set the `DATABASE_URL` environment variable to connect to CockroachDB:
+
+```bash
+export DATABASE_URL="postgresql://user:password@host:26257/dbname?sslmode=verify-full"
+```
+
+Copy `.env.example` to `.env` and fill in your connection string:
+
+```bash
+cp .env.example .env
+# Edit .env with your DATABASE_URL
+```
+
+The connection string format follows the standard PostgreSQL connection URI. For CockroachDB Cloud, include the `sslmode=verify-full` parameter and ensure the CA certificate is accessible.
+
+### Database Migrations
+
+Apply the schema migrations to your CockroachDB cluster:
+
+```bash
+# With DATABASE_URL set in environment or .env file
+python -m membrain.db.migrations
+```
+
+Or programmatically:
+
+```python
+from membrain.db import run_migrations
+run_migrations()
+```
+
+Verify the schema after migration:
+
+```bash
+python -c "from membrain.db import verify_schema; verify_schema()"
+```
+
+A valid `DATABASE_URL` is required for live migration and verification. Tests will skip gracefully without it.
+
+### Bedrock Reasoning
+
+Set the following environment variables for Bedrock integration:
+
+```bash
+export BEDROCK_REASONING_MODEL_ID="anthropic.claude-sonnet-4-20250514-v1:0"
+export AWS_REGION="us-east-1"
+export AWS_ACCESS_KEY_ID="your-access-key"
+export AWS_SECRET_ACCESS_KEY="your-secret-key"
+```
+
+Or add them to your `.env` file:
+
+```bash
+BEDROCK_REASONING_MODEL_ID=anthropic.claude-sonnet-4-20250514-v1:0
+AWS_REGION=us-east-1
+AWS_ACCESS_KEY_ID=your-access-key
+AWS_SECRET_ACCESS_KEY=your-secret-key
+```
+
+The default model is `anthropic.claude-sonnet-4-20250514-v1:0` (Claude Sonnet 4) and default region is `us-east-1`.
+
+```python
+from membrain.reasoning import create_reasoning_client, ContradictionAssessment
+
+client = create_reasoning_client()
+result: ContradictionAssessment = client.evaluate_evidence(
+    belief_statement="Deploy 742 caused the outage.",
+    evidence_content="Latency began before Deploy 742 was deployed."
+)
+print(f"Contradicts: {result.contradicts}")
+print(f"Reasoning: {result.reasoning}")
+```
+
+A valid AWS credential configuration is required for live reasoning. Tests will skip gracefully without it.
+
 ## Hackathon Context
 
 memBrain is being developed for the **CockroachDB × AWS Hackathon — Build with Agentic Memory**.
