@@ -274,27 +274,25 @@ python -c "from membrain.db import verify_schema; verify_schema()"
 
 A valid `DATABASE_URL` is required for live migration and verification. Tests will skip gracefully without it.
 
-### Bedrock Reasoning
+## Bedrock Reasoning
 
 Set the following environment variables for Bedrock integration:
 
 ```bash
-export BEDROCK_REASONING_MODEL_ID="anthropic.claude-sonnet-4-20250514-v1:0"
+export BEDROCK_REASONING_MODEL_ID="zai.glm-4.7"
 export AWS_REGION="us-east-1"
-export AWS_ACCESS_KEY_ID="your-access-key"
-export AWS_SECRET_ACCESS_KEY="your-secret-key"
+export AWS_BEARER_TOKEN_BEDROCK="your-bearer-token"
 ```
 
 Or add them to your `.env` file:
 
 ```bash
-BEDROCK_REASONING_MODEL_ID=anthropic.claude-sonnet-4-20250514-v1:0
+BEDROCK_REASONING_MODEL_ID=zai.glm-4.7
 AWS_REGION=us-east-1
-AWS_ACCESS_KEY_ID=your-access-key
-AWS_SECRET_ACCESS_KEY=your-secret-key
+AWS_BEARER_TOKEN_BEDROCK=your-bearer-token
 ```
 
-The default model is `anthropic.claude-sonnet-4-20250514-v1:0` (Claude Sonnet 4) and default region is `us-east-1`.
+The default model is `zai.glm-4.7` (Z.AI GLM 4.7) and default region is `us-east-1`.
 
 ```python
 from membrain.reasoning import create_reasoning_client, ContradictionAssessment
@@ -309,6 +307,16 @@ print(f"Reasoning: {result.reasoning}")
 ```
 
 A valid AWS credential configuration is required for live reasoning. Tests will skip gracefully without it.
+
+### Bedrock Mantle
+
+memBrain uses **Amazon Bedrock Mantle** as the reasoning endpoint for GLM 4.7.
+
+- **Endpoint**: `https://bedrock-mantle.us-east-1.api.aws/v1` (OpenAI-compatible Chat Completions)
+- **Authentication**: AWS Bearer Token (`AWS_BEARER_TOKEN_BEDROCK`) or standard AWS credentials
+- **Model**: `zai.glm-4.7` (Z.AI GLM 4.7)
+
+For this project's AWS account and selected GLM 4.7 configuration, Mantle is the verified working inference endpoint. The standard Bedrock Runtime endpoint (`bedrock-runtime`) does not support GLM 4.7 for Converse/InvokeModel operations.
 
 ## Hackathon Context
 

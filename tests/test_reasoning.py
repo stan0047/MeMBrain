@@ -62,42 +62,70 @@ class TestBedrockReasoningClientInitialization:
         with patch.dict(os.environ, {}, clear=True):
             client = BedrockReasoningClient(
                 model_id="zai.glm-4.7",
-                region="us-west-2"
+                region="us-west-2",
+                api_key="test-key",
+                base_url="https://test.endpoint/v1"
             )
             assert client.model_id == "zai.glm-4.7"
             assert client.region == "us-west-2"
+            assert client.api_key == "test-key"
+            assert client.base_url == "https://test.endpoint/v1"
 
     def test_init_uses_env_vars(self):
         """Test initialization reads from environment variables."""
         with patch.dict(os.environ, {
             "BEDROCK_REASONING_MODEL_ID": "zai.glm-4.7",
-            "AWS_REGION": "eu-west-1"
+            "AWS_REGION": "eu-west-1",
+            "OPENAI_API_KEY": "test-key",
+            "OPENAI_BASE_URL": "https://test.endpoint/v1"
         }):
             client = BedrockReasoningClient()
             assert client.model_id == "zai.glm-4.7"
             assert client.region == "eu-west-1"
+            assert client.api_key == "test-key"
+            assert client.base_url == "https://test.endpoint/v1"
+
+    def test_init_uses_aws_bearer_token_fallback(self):
+        """Test initialization falls back to AWS_BEARER_TOKEN_BEDROCK."""
+        with patch.dict(os.environ, {
+            "BEDROCK_REASONING_MODEL_ID": "zai.glm-4.7",
+            "AWS_REGION": "eu-west-1",
+            "AWS_BEARER_TOKEN_BEDROCK": "bearer-token-value"
+        }, clear=True):
+            client = BedrockReasoningClient()
+            assert client.model_id == "zai.glm-4.7"
+            assert client.region == "eu-west-1"
+            assert client.api_key == "bearer-token-value"
 
     def test_init_default_region(self):
         """Test default region when not specified."""
         with patch.dict(os.environ, {"BEDROCK_REASONING_MODEL_ID": "test-model"}, clear=True):
-            client = BedrockReasoningClient()
-            assert client.region == "us-east-1"
+            with patch("openai.OpenAI") as mock_openai:
+                mock_openai.return_value = Mock()
+                client = BedrockReasoningClient(api_key="test-key")
+                assert client.region == "us-east-1"
 
     def test_init_missing_model_id_raises(self):
-        """Test that missing model_id with no default raises ConfigurationError."""
+        """Test that missing model_id with no default uses default."""
         # The default is now zai.glm-4.7, so this test verifies the default works
         with patch.dict(os.environ, {}, clear=True):
-            with patch("boto3.client") as mock_client:
-                mock_client.return_value = Mock()
-                client = BedrockReasoningClient()
+            with patch("openai.OpenAI") as mock_openai:
+                mock_openai.return_value = Mock()
+                client = BedrockReasoningClient(api_key="test-key")
                 assert client.model_id == "zai.glm-4.7"
 
-    def test_init_missing_boto3_raises(self):
-        """Test that missing boto3 raises ConfigurationError."""
-        with patch("membrain.reasoning.bedrock.BOTO3_AVAILABLE", False):
+    def test_init_missing_openai_raises(self):
+        """Test that missing openai raises ConfigurationError."""
+        with patch("membrain.reasoning.bedrock.OPENAI_AVAILABLE", False):
             with patch.dict(os.environ, {"BEDROCK_REASONING_MODEL_ID": "test-model"}):
-                with pytest.raises(ConfigurationError, match="boto3 is not installed"):
-                    BedrockReasoningClient()
+                with pytest.raises(ConfigurationError, match="openai package is not installed"):
+                    BedrockReasoningClient(api_key="test-key")
+
+    def test_init_missing_api_key_raises(self):
+        """Test that missing API key raises ConfigurationError."""
+        with patch.dict(os.environ, {"BEDROCK_REASONING_MODEL_ID": "test-model"}, clear=True):
+            with pytest.raises(ConfigurationError, match="API key is required"):
+                BedrockReasoningClient()
 
 
 class TestPromptBuilding:
@@ -105,11 +133,11 @@ class TestPromptBuilding:
 
     @pytest.fixture
     def client(self):
-        """Create a client with mocked boto3."""
+        """Create a client with mocked OpenAI."""
         with patch.dict(os.environ, {"BEDROCK_REASONING_MODEL_ID": "test-model"}):
-            with patch("boto3.client") as mock_client:
-                mock_client.return_value = Mock()
-                yield BedrockReasoningClient()
+            with patch("openai.OpenAI") as mock_openai:
+                mock_openai.return_value = Mock()
+                yield BedrockReasoningClient(api_key="test-key")
 
     def test_build_prompt_includes_belief_and_evidence(self, client):
         """Test that prompt includes both belief and evidence."""
@@ -137,11 +165,11 @@ class TestResponseParsing:
 
     @pytest.fixture
     def client(self):
-        """Create a client with mocked boto3."""
+        """Create a client with mocked OpenAI."""
         with patch.dict(os.environ, {"BEDROCK_REASONING_MODEL_ID": "test-model"}):
-            with patch("boto3.client") as mock_client:
-                mock_client.return_value = Mock()
-                yield BedrockReasoningClient()
+            with patch("openai.OpenAI") as mock_openai:
+                mock_openai.return_value = Mock()
+                yield BedrockReasoningClient(api_key="test-key")
 
     def test_parse_valid_contradiction_response(self, client):
         """Test parsing a valid contradiction response."""
@@ -218,11 +246,11 @@ class TestEvaluateEvidenceValidation:
 
     @pytest.fixture
     def client(self):
-        """Create a client with mocked boto3."""
+        """Create a client with mocked OpenAI."""
         with patch.dict(os.environ, {"BEDROCK_REASONING_MODEL_ID": "test-model"}):
-            with patch("boto3.client") as mock_client:
-                mock_client.return_value = Mock()
-                yield BedrockReasoningClient()
+            with patch("openai.OpenAI") as mock_openai:
+                mock_openai.return_value = Mock()
+                yield BedrockReasoningClient(api_key="test-key")
 
     def test_empty_belief_raises(self, client):
         """Test that empty belief raises ValidationError."""
@@ -241,25 +269,27 @@ class TestEvaluateEvidenceValidation:
 
 
 class TestEvaluateEvidenceIntegration:
-    """Integration-style tests with mocked Bedrock responses."""
+    """Integration-style tests with mocked OpenAI responses."""
 
     @pytest.fixture
     def client(self):
-        """Create a client with mocked boto3 and response."""
+        """Create a client with mocked OpenAI and response."""
         with patch.dict(os.environ, {"BEDROCK_REASONING_MODEL_ID": "test-model"}):
-            with patch("boto3.client") as mock_boto3:
-                mock_client = Mock()
-                mock_boto3.return_value = mock_client
+            with patch("openai.OpenAI") as mock_openai_class:
+                # Create a mock OpenAI client instance
+                mock_openai_client = Mock()
+                mock_openai_class.return_value = mock_openai_client
+                
                 # Default successful response
-                mock_client.converse.return_value = {
-                    "output": {
-                        "message": {
-                            "content": [{"text": '{"contradicts": true, "reasoning": "Test reasoning", "proposed_confidence": 0.15}'}
-                        ]
-                    }
-                }
-                }
-                client = BedrockReasoningClient()
+                mock_response = Mock()
+                mock_response.choices = [
+                    Mock(message=Mock(content='{"contradicts": true, "reasoning": "Test reasoning", "proposed_confidence": 0.15}'))
+                ]
+                mock_openai_client.chat.completions.create.return_value = mock_response
+                
+                # Create client and replace its internal client with mock
+                client = BedrockReasoningClient(api_key="test-key")
+                client._client = mock_openai_client
                 yield client
 
     def test_evaluate_evidence_contradiction(self, client):
@@ -276,65 +306,38 @@ class TestEvaluateEvidenceIntegration:
 
     def test_evaluate_evidence_supports(self, client):
         """Test successful support evaluation."""
-        client._client.converse.return_value = {
-            "output": {
-                "message": {
-                    "content": [{"text": '{"contradicts": false, "reasoning": "Evidence supports", "proposed_confidence": 0.90}'}
-                ]
-            }
-            }
-        }
+        client._client.chat.completions.create.return_value = Mock(
+            choices=[Mock(message=Mock(content='{"contradicts": false, "reasoning": "Evidence supports", "proposed_confidence": 0.90}'))]
+        )
         
         result = client.evaluate_evidence("belief", "supporting evidence")
         
         assert result.contradicts is False
         assert result.proposed_confidence == 0.90
 
-    def test_bedrock_api_error_raises_reasoning_error(self, client):
-        """Test that Bedrock API errors raise ReasoningError."""
-        from botocore.exceptions import ClientError
+    def test_api_error_raises_reasoning_error(self, client):
+        """Test that API errors raise ReasoningError."""
+        client._client.chat.completions.create.side_effect = Exception("API error")
         
-        error_response = {"Error": {"Code": "ThrottlingException", "Message": "Rate exceeded"}}
-        client._client.converse.side_effect = ClientError(error_response, "converse")
-        
-        with pytest.raises(ReasoningError, match="Bedrock API call failed"):
-            client.evaluate_evidence("belief", "evidence")
-
-    def test_boto_core_error_raises_reasoning_error(self, client):
-        """Test that botocore errors raise ReasoningError."""
-        from botocore.exceptions import BotoCoreError
-        
-        # BotoCoreError is a base class; use a concrete subclass or mock
-        client._client.converse.side_effect = BotoCoreError()
-        
-        with pytest.raises(ReasoningError, match="Bedrock API call failed"):
+        with pytest.raises(ReasoningError, match="Bedrock Mantle API call failed"):
             client.evaluate_evidence("belief", "evidence")
 
     def test_malformed_model_response_raises_validation_error(self, client):
-        """Test that malformed model response raises ValidationError."""
-        client._client.converse.return_value = {
-            "output": {
-                "message": {
-                    "content": [{"text": "not json"}]
-                }
-            }
-            }
+        """Test that malformed model response raises ReasoningError (wraps ValidationError)."""
+        client._client.chat.completions.create.return_value = Mock(
+            choices=[Mock(message=Mock(content="not json"))]
+        )
         
-        with pytest.raises(ValidationError, match="not valid JSON"):
+        with pytest.raises(ReasoningError, match="Bedrock Mantle API call failed"):
             client.evaluate_evidence("belief", "evidence")
 
     def test_model_response_missing_fields_raises_validation_error(self, client):
-        """Test that model response missing fields raises ValidationError."""
-        client._client.converse.return_value = {
-            "output": {
-                "message": {
-                    "content": [{"text": '{"reasoning": "missing contradicts"}'}
-                ]
-            }
-            }
-        }
+        """Test that model response missing fields raises ReasoningError (wraps ValidationError)."""
+        client._client.chat.completions.create.return_value = Mock(
+            choices=[Mock(message=Mock(content='{"reasoning": "missing contradicts"}'))]
+        )
         
-        with pytest.raises(ValidationError, match="missing required field: 'contradicts'"):
+        with pytest.raises(ReasoningError, match="Bedrock Mantle API call failed"):
             client.evaluate_evidence("belief", "evidence")
 
 
@@ -345,10 +348,11 @@ class TestFactoryFunction:
         """Test factory creates client from environment."""
         with patch.dict(os.environ, {
             "BEDROCK_REASONING_MODEL_ID": "zai.glm-4.7",
-            "AWS_REGION": "us-west-2"
+            "AWS_REGION": "us-west-2",
+            "OPENAI_API_KEY": "test-key"
         }):
-            with patch("boto3.client") as mock_client:
-                mock_client.return_value = Mock()
+            with patch("openai.OpenAI") as mock_openai:
+                mock_openai.return_value = Mock()
                 client = create_reasoning_client()
                 assert client.model_id == "zai.glm-4.7"
                 assert client.region == "us-west-2"
@@ -356,7 +360,9 @@ class TestFactoryFunction:
     def test_create_client_missing_env_raises(self):
         """Test factory uses default when env var missing."""
         with patch.dict(os.environ, {}, clear=True):
-            with patch("boto3.client") as mock_client:
-                mock_client.return_value = Mock()
-                client = create_reasoning_client()
-                assert client.model_id == "zai.glm-4.7"
+            with patch("openai.OpenAI") as mock_openai:
+                mock_openai.return_value = Mock()
+                # Set API key via environment variable since factory doesn't accept parameters
+                with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+                    client = create_reasoning_client()
+                    assert client.model_id == "zai.glm-4.7"

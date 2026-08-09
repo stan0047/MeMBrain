@@ -24,7 +24,7 @@ def reasoning_client():
 
 @pytest.mark.integration
 def test_live_contradiction_evaluation(reasoning_client):
-    """Test live contradiction evaluation with real Bedrock.
+    """Test live contradiction evaluation with real Bedrock Mantle.
     
     Uses the demo scenario:
     Belief: "Deploy 742 caused the outage."
@@ -44,7 +44,7 @@ def test_live_contradiction_evaluation(reasoning_client):
 
 @pytest.mark.integration
 def test_live_support_evaluation(reasoning_client):
-    """Test live support evaluation with real Bedrock."""
+    """Test live support evaluation with real Bedrock Mantle."""
     belief = "The service is running normally."
     evidence = "Health checks pass and latency is within normal range."
     
@@ -58,7 +58,7 @@ def test_live_support_evaluation(reasoning_client):
 
 @pytest.mark.integration
 def test_live_unrelated_evaluation(reasoning_client):
-    """Test live unrelated evidence evaluation with real Bedrock."""
+    """Test live unrelated evidence evaluation with real Bedrock Mantle."""
     belief = "The database is overloaded."
     evidence = "The weather is sunny today."
     
@@ -85,7 +85,7 @@ def test_live_error_handling(reasoning_client):
 if __name__ == "__main__":
     # Allow running directly for manual testing
     if os.getenv("AWS_ACCESS_KEY_ID") and os.getenv("BEDROCK_REASONING_MODEL_ID"):
-        print("Running live Bedrock integration tests...")
+        print("Running live Bedrock Mantle integration tests...")
         client = create_reasoning_client()
         
         # Test contradiction

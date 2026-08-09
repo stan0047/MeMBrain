@@ -35,6 +35,9 @@ venv.bak/
 *.pem
 *.key
 
+# Task reports (development reports, not for version control)
+TASK_*_REPORT.md
+
 # IDEs & Editors
 .vscode/
 .idea/

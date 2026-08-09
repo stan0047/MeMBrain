@@ -4,14 +4,11 @@ from dataclasses import dataclass
 from typing import Optional
 
 try:
-    import boto3
-    from botocore.exceptions import BotoCoreError, ClientError
-    BOTO3_AVAILABLE = True
+    from openai import OpenAI
+    OPENAI_AVAILABLE = True
 except ImportError:
-    BOTO3_AVAILABLE = False
-    boto3 = None
-    BotoCoreError = Exception
-    ClientError = Exception
+    OPENAI_AVAILABLE = False
+    OpenAI = None
 
 
 @dataclass
@@ -71,44 +68,60 @@ Do not include any other text, explanation, or formatting."""
 
 
 class BedrockReasoningClient:
-    """Client for evaluating evidence against beliefs using Amazon Bedrock.
+    """Client for evaluating evidence against beliefs using Amazon Bedrock Mantle.
     
-    This class provides a clean interface for contradiction evaluation.
-    All AWS configuration is read from environment variables.
+    This class provides a clean interface for contradiction evaluation using
+    the Bedrock Mantle endpoint (OpenAI-compatible Chat Completions API).
+    
+    All configuration is read from environment variables.
     """
     
     def __init__(
         self,
         model_id: Optional[str] = None,
         region: Optional[str] = None,
-        system_prompt: Optional[str] = None
+        system_prompt: Optional[str] = None,
+        api_key: Optional[str] = None,
+        base_url: Optional[str] = None,
     ):
-        """Initialize the Bedrock reasoning client.
+        """Initialize the Bedrock Mantle reasoning client.
         
         Args:
-            model_id: Bedrock model ID (e.g., 'anthropic.claude-sonnet-4-20250514-v1:0').
+            model_id: Bedrock model ID (e.g., 'zai.glm-4.7').
                      Defaults to BEDROCK_REASONING_MODEL_ID env var.
             region: AWS region (e.g., 'us-east-1'). Defaults to AWS_REGION env var.
             system_prompt: Custom system prompt. Defaults to built-in prompt.
+            api_key: Bedrock API key. Defaults to AWS_BEARER_TOKEN_BEDROCK or OPENAI_API_KEY env var.
+            base_url: API base URL. Defaults to OPENAI_BASE_URL env var or Bedrock Mantle endpoint.
         """
         self.model_id = model_id or os.getenv("BEDROCK_REASONING_MODEL_ID", "zai.glm-4.7")
         self.region = region or os.getenv("AWS_REGION", "us-east-1")
         self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
         
+        # Resolve API key: prefer OPENAI_API_KEY, fall back to AWS_BEARER_TOKEN_BEDROCK
+        self.api_key = api_key or os.getenv("OPENAI_API_KEY") or os.getenv("AWS_BEARER_TOKEN_BEDROCK")
+        self.base_url = base_url or os.getenv("OPENAI_BASE_URL", "https://bedrock-mantle.us-east-1.api.aws/v1")
+        
         if not self.model_id:
             raise ConfigurationError(
                 "BEDROCK_REASONING_MODEL_ID environment variable is required. "
-                "Example: anthropic.claude-sonnet-4-20250514-v1:0"
+                "Example: zai.glm-4.7"
             )
         
-        if not BOTO3_AVAILABLE:
+        if not OPENAI_AVAILABLE:
             raise ConfigurationError(
-                "boto3 is not installed. Install with: pip install boto3"
+                "openai package is not installed. Install with: pip install openai"
             )
         
-        self._client = boto3.client(
-            "bedrock-runtime",
-            region_name=self.region
+        if not self.api_key:
+            raise ConfigurationError(
+                "API key is required. Set OPENAI_API_KEY or AWS_BEARER_TOKEN_BEDROCK environment variable."
+            )
+        
+        # Initialize OpenAI client with Bedrock Mantle endpoint
+        self._client = OpenAI(
+            api_key=self.api_key,
+            base_url=self.base_url,
         )
     
     def _build_prompt(self, belief_statement: str, evidence_content: str) -> str:
@@ -118,10 +131,6 @@ class BedrockReasoningClient:
 EVIDENCE: {evidence_content}
 
 Does the evidence contradict the belief? Respond with ONLY the JSON object."""
-    
-    def _build_invoke_prompt(self, belief_statement: str, evidence_content: str) -> str:
-        """Build the prompt for InvokeModel API (GLM format)."""
-        return self._build_prompt(belief_statement, evidence_content)
     
     def _parse_response(self, response_text: str) -> ContradictionAssessment:
         """Parse and validate the model's JSON response."""
@@ -181,62 +190,26 @@ Does the evidence contradict the belief? Respond with ONLY the JSON object."""
         if not evidence_content.strip():
             raise ValidationError("evidence_content cannot be empty")
         
-        # Try Converse API first (newer API)
-        try:
-            return self._evaluate_with_converse(belief_statement, evidence_content)
-        except ClientError as e:
-            error_code = e.response.get("Error", {}).get("Code", "")
-            # If Converse not supported, fall back to InvokeModel
-            if error_code in ("ValidationException", "AccessDeniedException", "UnsupportedOperationException"):
-                return self._evaluate_with_invoke(belief_statement, evidence_content)
-            raise ReasoningError(f"Bedrock API call failed: {e}") from e
-        except BotoCoreError as e:
-            raise ReasoningError(f"Bedrock API call failed: {e}") from e
-    
-    def _evaluate_with_converse(self, belief_statement: str, evidence_content: str) -> ContradictionAssessment:
-        """Evaluate using the Converse API."""
         prompt = self._build_prompt(belief_statement, evidence_content)
         
-        response = self._client.converse(
-            modelId=self.model_id,
-            messages=[
-                {"role": "user", "content": [{"text": prompt}]}
-            ],
-            system=[{"text": self.system_prompt}],
-            inferenceConfig={
-                "temperature": 0.0,
-                "maxTokens": 500
-            }
-        )
-        
-        response_text = response["output"]["message"]["content"][0]["text"]
-        return self._parse_response(response_text)
-    
-    def _evaluate_with_invoke(self, belief_statement: str, evidence_content: str) -> ContradictionAssessment:
-        """Evaluate using the InvokeModel API (GLM format)."""
-        prompt = self._build_invoke_prompt(belief_statement, evidence_content)
-        
-        # GLM request format for InvokeModel
-        request_body = {
-            "prompt": prompt,
-            "max_tokens": 500,
-            "temperature": 0.0,
-        }
-        
-        response = self._client.invoke_model(
-            modelId=self.model_id,
-            body=json.dumps(request_body),
-            contentType="application/json",
-            accept="application/json"
-        )
-        
-        response_body = json.loads(response["body"].read())
-        # GLM response format: {"text": "...", ...}
-        response_text = response_body.get("text", response_body.get("content", ""))
-        if isinstance(response_text, list):
-            # Handle array format
-            response_text = response_text[0].get("text", "") if response_text else ""
-        return self._parse_response(response_text)
+        try:
+            # Use OpenAI-compatible Chat Completions API (Bedrock Mantle)
+            response = self._client.chat.completions.create(
+                model=self.model_id,
+                messages=[
+                    {"role": "system", "content": self.system_prompt},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.0,
+                max_tokens=500,
+                response_format={"type": "json_object"}  # Force JSON output
+            )
+            
+            response_text = response.choices[0].message.content
+            return self._parse_response(response_text)
+            
+        except Exception as e:
+            raise ReasoningError(f"Bedrock Mantle API call failed: {e}") from e
 
 
 def create_reasoning_client() -> BedrockReasoningClient:
