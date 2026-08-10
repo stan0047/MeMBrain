@@ -347,6 +347,46 @@ provider = create_embedding_provider()
 
 The provider interface (`EmbeddingProvider`) makes it possible for application code to call `provider.embed(text)` without knowing the underlying implementation.
 
+## Semantic Belief Retrieval
+
+memBrain provides a semantic retrieval layer that finds candidate beliefs similar to a given piece of evidence.
+
+### How it works
+
+1. **Embedding generation**: The retrieval layer calls the configured `EmbeddingProvider` to generate a 1024-dimensional embedding for the query text.
+2. **Vector similarity search**: CockroachDB's `VECTOR` type and cosine distance operator (`<=>`) are used to find semantically similar beliefs. The cosine distance is converted to cosine similarity: `similarity = 1 - distance`.
+3. **Ranked candidates**: Results are returned as `BeliefCandidate` objects, ranked by similarity (highest first), with optional threshold filtering and limit.
+
+### API
+
+```python
+from membrain.retrieval import create_belief_retriever, BeliefCandidate
+
+retriever = create_belief_retriever()
+candidates = retriever.retrieve_similar_beliefs(
+    "Latency began before Deploy 742 was deployed",
+    limit=5,
+    similarity_threshold=0.7
+)
+for candidate in candidates:
+    print(f"{candidate.similarity:.3f}: {candidate.statement}")
+    # candidate.belief_id, candidate.confidence, candidate.status, 
+    # candidate.created_at, candidate.updated_at also available
+```
+
+### Key properties
+
+- **Embeddings**: 1024-dimensional, matching the database schema
+- **Vector search**: Performed by CockroachDB using the `idx_beliefs_embedding_cosine` index
+- **Read-only**: Retrieval never mutates beliefs, evidence, decisions, dependencies, or actions
+- **Parameterized SQL**: All queries use parameterized statements; no string interpolation of user input
+- **Failure behavior**: If the embedding provider is unavailable (e.g., Bedrock Runtime blocked), a clear `RetrievalProviderError` is raised — no silent empty results, no fake vectors, no fallback to lexical search
+- **Separation of concerns**: Retrieval returns candidate beliefs only; contradiction reasoning is performed later by the reasoning layer (GLM 4.7 via Bedrock Mantle)
+
+### Current status
+
+> ⚠️ **Live semantic retrieval requires a working embedding provider**. The Titan V2 provider currently raises `EmbeddingProviderUnavailableError` because Bedrock Runtime is blocked at the AWS account level. Unit tests pass with mocked providers. Integration tests against real CockroachDB are skipped when embeddings are unavailable.
+
 ## Hackathon Context
 
 memBrain is being developed for the **CockroachDB × AWS Hackathon — Build with Agentic Memory**.

@@ -30,6 +30,15 @@ from membrain.reasoning import (
     ValidationError as ReasoningValidationError,
     create_reasoning_client,
 )
+from membrain.retrieval import (
+    BeliefCandidate,
+    BeliefRetriever,
+    RetrievalError,
+    RetrievalProviderError,
+    RetrievalConfigurationError,
+    RetrievalValidationError,
+    create_belief_retriever,
+)
 
 __all__ = [
     "get_connection",
@@ -59,4 +68,11 @@ __all__ = [
     "ConfigurationError",
     "ReasoningValidationError",
     "create_reasoning_client",
+    "BeliefCandidate",
+    "BeliefRetriever",
+    "RetrievalError",
+    "RetrievalProviderError",
+    "RetrievalConfigurationError",
+    "RetrievalValidationError",
+    "create_belief_retriever",
 ]
