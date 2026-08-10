@@ -11,6 +11,25 @@ from membrain.db.consistency import (
     get_decision,
     get_dependencies_for_belief,
 )
+from membrain.embeddings import (
+    EmbeddingProvider,
+    EmbeddingResult,
+    EmbeddingProviderError,
+    EmbeddingProviderUnavailableError,
+    EmbeddingProviderConfigurationError,
+    EmbeddingValidationError,
+    EXPECTED_EMBEDDING_DIMENSION,
+    TitanEmbeddingProvider,
+    create_embedding_provider,
+)
+from membrain.reasoning import (
+    BedrockReasoningClient,
+    ContradictionAssessment,
+    ReasoningError,
+    ConfigurationError,
+    ValidationError as ReasoningValidationError,
+    create_reasoning_client,
+)
 
 __all__ = [
     "get_connection",
@@ -25,4 +44,19 @@ __all__ = [
     "get_belief",
     "get_decision",
     "get_dependencies_for_belief",
+    "EmbeddingProvider",
+    "EmbeddingResult",
+    "EmbeddingProviderError",
+    "EmbeddingProviderUnavailableError",
+    "EmbeddingProviderConfigurationError",
+    "EmbeddingValidationError",
+    "EXPECTED_EMBEDDING_DIMENSION",
+    "TitanEmbeddingProvider",
+    "create_embedding_provider",
+    "BedrockReasoningClient",
+    "ContradictionAssessment",
+    "ReasoningError",
+    "ConfigurationError",
+    "ReasoningValidationError",
+    "create_reasoning_client",
 ]
