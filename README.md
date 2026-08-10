@@ -194,12 +194,13 @@ The repository currently contains the project concept and technical design. Impl
 |---|---|
 | Project concept | ✅ |
 | Technical design | ✅ |
-| Repository foundation | 🚧 |
-| CockroachDB schema | Planned |
-| Transaction layer | Planned |
-| Vector retrieval | Planned |
-| Bedrock reasoning | Planned |
-| Concurrency test | Planned |
+| Repository foundation | ✅ |
+| CockroachDB schema | ✅ |
+| Transaction layer | ✅ |
+| Vector retrieval | ✅ |
+| Bedrock reasoning | ✅ |
+| Contradiction pipeline | ✅ |
+| Concurrency test | ✅ |
 | Blast Radius UI | Planned |
 | Agent reincarnation demo | Planned |
 
@@ -386,6 +387,80 @@ for candidate in candidates:
 ### Current status
 
 > ⚠️ **Live semantic retrieval requires a working embedding provider**. The Titan V2 provider currently raises `EmbeddingProviderUnavailableError` because Bedrock Runtime is blocked at the AWS account level. Unit tests pass with mocked providers. Integration tests against real CockroachDB are skipped when embeddings are unavailable.
+
+## Evidence Contradiction Pipeline
+
+memBrain provides an orchestration layer that integrates semantic retrieval and GLM 4.7 reasoning to analyze new evidence against existing beliefs.
+
+### End-to-End Flow
+
+```text
+Evidence
+    │
+    ▼
+Semantic Retrieval (BeliefRetriever)
+    │
+    ▼
+Candidate Beliefs (BeliefCandidate[])
+    │
+    ▼
+GLM 4.7 Contradiction Reasoning (Bedrock Mantle)
+    │
+    ▼
+Structured Analysis (EvidenceAnalysisResult)
+```
+
+### How it works
+
+1. **Evidence validation**: Input evidence text and source are validated.
+2. **Semantic retrieval**: The `BeliefRetriever` finds candidate beliefs using vector similarity search in CockroachDB.
+3. **Contradiction evaluation**: For each candidate, the GLM 4.7 model evaluates whether the evidence contradicts the belief.
+4. **Structured output**: Results are returned as `EvidenceAnalysisResult` containing the original evidence, source, timestamp, and a list of `CandidateAssessment` objects (each pairing a `BeliefCandidate` with its `ContradictionAssessment`).
+
+### API
+
+```python
+from membrain.pipeline import analyze_evidence, EvidenceAnalysisResult
+
+result = analyze_evidence(
+    evidence_content="Latency began before Deploy 742 was deployed.",
+    source="monitoring-system",
+    limit=5,
+    similarity_threshold=0.7
+)
+
+print(f"Evidence: {result.evidence_content}")
+print(f"Source: {result.source}")
+print(f"Analyzed at: {result.analyzed_at}")
+
+for candidate in result.candidates:
+    print(f"  Belief: {candidate.belief.statement}")
+    print(f"  Similarity: {candidate.belief.similarity:.3f}")
+    print(f"  Contradicts: {candidate.assessment.contradicts}")
+    print(f"  Reasoning: {candidate.assessment.reasoning}")
+    print(f"  Model-proposed confidence (advisory): {candidate.assessment.proposed_confidence}")
+```
+
+### Key properties
+
+- **Read-only**: The pipeline performs zero database mutations. It only reads beliefs via retrieval and evaluates them via reasoning.
+- **Separation of concerns**: 
+  - Retrieval finds *candidates* (semantic similarity ≠ contradiction)
+  - GLM 4.7 evaluates *contradiction* (semantic judgment)
+  - Neither component mutates epistemic state
+- **Failure behavior**: 
+  - Retrieval failures propagate as `PipelineRetrievalError` (no silent empty results)
+  - Reasoning failures per candidate propagate as `PipelineReasoningError` with the offending candidate
+- **Advisory confidence**: The model's `proposed_confidence` is preserved but is NOT authoritative — the future consistency layer decides actual belief confidence.
+- **Configurable**: Limit and similarity threshold are passed through to the retriever.
+
+### Current status
+
+> ⚠️ **Live contradiction analysis requires both working retrieval and reasoning**. 
+> - Retrieval needs Titan embeddings (Bedrock Runtime blocked)
+> - Reasoning needs GLM 4.7 via Bedrock Mantle (working)
+> - Unit tests pass with mocked dependencies
+> - Integration tests skipped when embeddings unavailable
 
 ## Hackathon Context
 
