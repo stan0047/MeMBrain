@@ -5,8 +5,7 @@ from uuid import UUID
 from datetime import datetime
 from typing import List, Optional
 
-# Set a dummy DATABASE_URL to prevent loading from .env
-os.environ["DATABASE_URL"] = "postgresql://dummy:dummy@localhost:26257/dummy"
+from conftest import create_mock_db
 
 from membrain.pipeline import (
     EvidenceAnalysisResult,
@@ -171,7 +170,8 @@ class TestEvidenceValidation:
         mock_retriever = Mock(spec=BeliefRetriever)
         mock_retriever.retrieve_similar_beliefs.return_value = []
         
-        analyzer = EvidenceAnalyzer(retriever=mock_retriever)
+        mock_reasoning = Mock(spec=BedrockReasoningClient)
+        analyzer = EvidenceAnalyzer(retriever=mock_retriever, reasoning_client=mock_reasoning)
         
         with pytest.raises(PipelineValidationError, match="Evidence content cannot be empty"):
             analyzer.analyze_evidence("", "source")
@@ -180,8 +180,9 @@ class TestEvidenceValidation:
         """Test that whitespace-only evidence raises PipelineValidationError."""
         mock_retriever = Mock(spec=BeliefRetriever)
         mock_retriever.retrieve_similar_beliefs.return_value = []
+        mock_reasoning = Mock(spec=BedrockReasoningClient)
         
-        analyzer = EvidenceAnalyzer(retriever=mock_retriever)
+        analyzer = EvidenceAnalyzer(retriever=mock_retriever, reasoning_client=mock_reasoning)
         
         with pytest.raises(PipelineValidationError, match="Evidence content cannot be empty"):
             analyzer.analyze_evidence("   ", "source")
@@ -190,8 +191,9 @@ class TestEvidenceValidation:
         """Test that empty source raises PipelineValidationError."""
         mock_retriever = Mock(spec=BeliefRetriever)
         mock_retriever.retrieve_similar_beliefs.return_value = []
+        mock_reasoning = Mock(spec=BedrockReasoningClient)
         
-        analyzer = EvidenceAnalyzer(retriever=mock_retriever)
+        analyzer = EvidenceAnalyzer(retriever=mock_retriever, reasoning_client=mock_reasoning)
         
         with pytest.raises(PipelineValidationError, match="Evidence source cannot be empty"):
             analyzer.analyze_evidence("evidence", "")
@@ -200,8 +202,9 @@ class TestEvidenceValidation:
         """Test that valid evidence passes validation."""
         mock_retriever = Mock(spec=BeliefRetriever)
         mock_retriever.retrieve_similar_beliefs.return_value = []
+        mock_reasoning = Mock(spec=BedrockReasoningClient)
         
-        analyzer = EvidenceAnalyzer(retriever=mock_retriever)
+        analyzer = EvidenceAnalyzer(retriever=mock_retriever, reasoning_client=mock_reasoning)
         
         # Should not raise validation error
         result = analyzer.analyze_evidence("valid evidence", "valid source")
@@ -216,8 +219,9 @@ class TestRetrieverIntegration:
         """Test that retriever is called exactly once with correct params."""
         mock_retriever = Mock(spec=BeliefRetriever)
         mock_retriever.retrieve_similar_beliefs.return_value = []
+        mock_reasoning = Mock(spec=BedrockReasoningClient)
         
-        analyzer = EvidenceAnalyzer(retriever=mock_retriever)
+        analyzer = EvidenceAnalyzer(retriever=mock_retriever, reasoning_client=mock_reasoning)
         analyzer.analyze_evidence("test evidence", "test source")
         
         mock_retriever.retrieve_similar_beliefs.assert_called_once_with(
@@ -230,8 +234,9 @@ class TestRetrieverIntegration:
         """Test that limit and similarity_threshold are passed to retriever."""
         mock_retriever = Mock(spec=BeliefRetriever)
         mock_retriever.retrieve_similar_beliefs.return_value = []
+        mock_reasoning = Mock(spec=BedrockReasoningClient)
         
-        analyzer = EvidenceAnalyzer(retriever=mock_retriever)
+        analyzer = EvidenceAnalyzer(retriever=mock_retriever, reasoning_client=mock_reasoning)
         analyzer.analyze_evidence(
             "test evidence", "test source",
             limit=10,
@@ -250,8 +255,9 @@ class TestRetrieverIntegration:
         mock_retriever.retrieve_similar_beliefs.side_effect = RetrievalProviderError(
             "provider down", original_error=Exception("root cause")
         )
+        mock_reasoning = Mock(spec=BedrockReasoningClient)
         
-        analyzer = EvidenceAnalyzer(retriever=mock_retriever)
+        analyzer = EvidenceAnalyzer(retriever=mock_retriever, reasoning_client=mock_reasoning)
         
         with pytest.raises(PipelineRetrievalError, match="Retrieval provider error"):
             analyzer.analyze_evidence("test", "source")
@@ -260,8 +266,9 @@ class TestRetrieverIntegration:
         """Test that RetrievalValidationError is wrapped as PipelineValidationError."""
         mock_retriever = Mock(spec=BeliefRetriever)
         mock_retriever.retrieve_similar_beliefs.side_effect = RetrievalValidationError("invalid query")
+        mock_reasoning = Mock(spec=BedrockReasoningClient)
         
-        analyzer = EvidenceAnalyzer(retriever=mock_retriever)
+        analyzer = EvidenceAnalyzer(retriever=mock_retriever, reasoning_client=mock_reasoning)
         
         with pytest.raises(PipelineValidationError, match="Retrieval validation failed"):
             analyzer.analyze_evidence("test", "source")
@@ -270,8 +277,9 @@ class TestRetrieverIntegration:
         """Test handling of zero candidates from retriever."""
         mock_retriever = Mock(spec=BeliefRetriever)
         mock_retriever.retrieve_similar_beliefs.return_value = []
+        mock_reasoning = Mock(spec=BedrockReasoningClient)
         
-        analyzer = EvidenceAnalyzer(retriever=mock_retriever)
+        analyzer = EvidenceAnalyzer(retriever=mock_retriever, reasoning_client=mock_reasoning)
         result = analyzer.analyze_evidence("test evidence", "test source")
         
         assert result.candidates == []
@@ -503,11 +511,13 @@ class TestAnalyzeEvidenceConvenienceFunction:
         """Test that the convenience function creates analyzer and runs analysis."""
         mock_retriever = Mock(spec=BeliefRetriever)
         mock_retriever.retrieve_similar_beliefs.return_value = []
+        mock_reasoning = Mock(spec=BedrockReasoningClient)
         
         result = analyze_evidence(
             evidence_content="test evidence",
             source="test source",
             retriever=mock_retriever,
+            reasoning_client=mock_reasoning,
         )
         
         assert isinstance(result, EvidenceAnalysisResult)
@@ -549,8 +559,9 @@ class TestNoDatabaseMutation:
         """Test that pipeline only performs read operations."""
         mock_retriever = Mock(spec=BeliefRetriever)
         mock_retriever.retrieve_similar_beliefs.return_value = []
+        mock_reasoning = Mock(spec=BedrockReasoningClient)
         
-        analyzer = EvidenceAnalyzer(retriever=mock_retriever)
+        analyzer = EvidenceAnalyzer(retriever=mock_retriever, reasoning_client=mock_reasoning)
         result = analyzer.analyze_evidence("test", "source")
         
         # Pipeline should not call any database mutation methods
@@ -560,23 +571,42 @@ class TestNoDatabaseMutation:
 
 
 class TestRetrievalStatusBehavior:
-    """Tests documenting current retrieval behavior regarding belief status."""
-    
-    def test_retriever_searches_all_beliefs_by_default(self):
-        """Document: Current retriever searches ALL beliefs (active + revised).
-        
-        This is the current behavior of BeliefRetriever - it queries:
-            FROM beliefs WHERE embedding IS NOT NULL
-        without filtering by status.
-        
-        This means revised (non-canonical) beliefs can be returned as candidates.
-        This behavior is NOT changed by this pipeline - it's documented here
-        for Director Review.
-        """
-        # This test documents the current behavior
-        # The retriever is mocked, so we can't test the actual SQL
-        # but the retriever's implementation shows no status filter
-        pass
+    """Tests documenting retrieval behavior regarding belief status.
+
+    The operational BeliefRetriever MUST only return active beliefs so that
+    revised beliefs can never be used as contradiction candidates. The SQL
+    text assertion below is the only way to verify this with the mock
+    connection in place.
+    """
+
+    @patch("membrain.retrieval.retriever.get_connection")
+    def test_retriever_filters_to_active_beliefs(self, mock_get_conn):
+        """Operational retrieval SQL must filter by status = 'active'."""
+        from membrain.retrieval import BeliefRetriever
+        from membrain.embeddings import EmbeddingProvider, EmbeddingResult, EXPECTED_EMBEDDING_DIMENSION
+
+        mock_provider = Mock(spec=EmbeddingProvider)
+        mock_provider.embed.return_value = EmbeddingResult(
+            vector=[0.1] * EXPECTED_EMBEDDING_DIMENSION,
+            dimension=EXPECTED_EMBEDDING_DIMENSION,
+            model_id="test",
+            provider="test",
+        )
+        mock_conn = create_mock_db([])[0]
+        mock_get_conn.return_value = mock_conn
+
+        captured = {"sql": None}
+        original_execute = mock_conn._cursor.execute
+        def capture_execute(sql, params):
+            captured["sql"] = sql
+            original_execute(sql, params)
+        mock_conn._cursor.execute = capture_execute
+
+        retriever = BeliefRetriever(embedding_provider=mock_provider)
+        retriever.retrieve_similar_beliefs("test")
+
+        assert captured["sql"] is not None
+        assert "status = 'active'" in captured["sql"]
 
 
 # Test fixture for consistent test vectors

@@ -200,6 +200,7 @@ The repository currently contains the project concept and technical design. Impl
 | Vector retrieval | ✅ |
 | Bedrock reasoning | ✅ |
 | Contradiction pipeline | ✅ |
+| Evidence processing orchestration | ✅ |
 | Concurrency test | ✅ |
 | Blast Radius UI | Planned |
 | Agent reincarnation demo | Planned |
@@ -461,6 +462,72 @@ for candidate in result.candidates:
 > - Reasoning needs GLM 4.7 via Bedrock Mantle (working)
 > - Unit tests pass with mocked dependencies
 > - Integration tests skipped when embeddings unavailable
+
+## Evidence Processing Orchestration
+
+memBrain provides an end-to-end processing orchestration layer (`membrain.processing`) that connects evidence discovery to atomic database state mutation and dependent decision invalidation.
+
+### End-to-End Flow
+
+```text
+Evidence
+    │
+    ▼
+Active-Belief Semantic Retrieval (BeliefRetriever - status = 'active' only)
+    │
+    ▼
+GLM 4.7 Contradiction Reasoning (Bedrock Mantle)
+    │
+    ▼
+Deterministic Selection (Highest similarity score; tie requires review)
+    │
+    ▼
+Transactional Belief Revision (consistency.py revise_belief)
+    │
+    ▼
+Atomic Database Mutation (Evidence recorded + Belief updated to 'revised' + Decision invalidated)
+```
+
+### Architectural Guardrails & Principles
+
+1. **GLM 4.7 evaluates evidence; it does NOT mutate memory.**
+   - GLM 4.7 provides semantic contradiction judgment and an advisory proposed confidence.
+   - The LLM never issues database mutations directly.
+
+2. **Semantic retrieval finds candidates; it does NOT mutate memory.**
+   - Operational retrieval queries ONLY active beliefs (`beliefs.status = 'active'`).
+   - Revised beliefs remain in CockroachDB for auditability and history, but are excluded from operational retrieval.
+
+3. **`consistency.py` owns epistemic mutation.**
+   - The processing layer contains **zero direct SQL mutations**.
+   - Epistemic state changes are delegated entirely to `revise_belief()`, maintaining CockroachDB transaction boundaries.
+
+4. **Decision invalidation occurs atomically.**
+   - When a belief is revised (e.g., set to `status = 'revised'`, `confidence = 0.15`), all dependent `approved` decisions are atomically set to `invalid` within the same CockroachDB transaction.
+
+5. **Action execution is decoupled.**
+   - This processing layer completes the pipeline from evidence to decision invalidation. Action execution and remediation are outside this scope.
+
+### API
+
+```python
+from membrain.processing import process_evidence, ProcessingOutcome
+
+result = process_evidence(
+    evidence_content="Latency began before Deploy 742 was deployed.",
+    source="monitoring-system",
+    agent="agent-c",
+)
+
+if result.outcome == ProcessingOutcome.REVISION_COMMITTED:
+    print(f"Revised Belief ID: {result.affected_belief_id}")
+    print(f"Previous confidence: {result.previous_confidence} -> New confidence: {result.new_confidence}")
+    print(f"Invalidated decisions: {result.invalidated_decision_ids}")
+elif result.outcome == ProcessingOutcome.NO_CONTRADICTION:
+    print("No contradicting active beliefs found.")
+elif result.outcome == ProcessingOutcome.REVIEW_REQUIRED:
+    print(f"Ambiguous contradiction selection: {result.error_message}")
+```
 
 ## Hackathon Context
 

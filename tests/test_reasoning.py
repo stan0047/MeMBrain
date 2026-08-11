@@ -57,7 +57,8 @@ class TestContradictionAssessment:
 class TestBedrockReasoningClientInitialization:
     """Tests for client initialization and configuration."""
 
-    def test_init_with_explicit_params(self):
+    @patch("membrain.reasoning.bedrock.OpenAI")
+    def test_init_with_explicit_params(self, mock_openai):
         """Test initialization with explicit parameters."""
         with patch.dict(os.environ, {}, clear=True):
             client = BedrockReasoningClient(
@@ -71,7 +72,8 @@ class TestBedrockReasoningClientInitialization:
             assert client.api_key == "test-key"
             assert client.base_url == "https://test.endpoint/v1"
 
-    def test_init_uses_env_vars(self):
+    @patch("membrain.reasoning.bedrock.OpenAI")
+    def test_init_uses_env_vars(self, mock_openai):
         """Test initialization reads from environment variables."""
         with patch.dict(os.environ, {
             "BEDROCK_REASONING_MODEL_ID": "zai.glm-4.7",
@@ -85,7 +87,8 @@ class TestBedrockReasoningClientInitialization:
             assert client.api_key == "test-key"
             assert client.base_url == "https://test.endpoint/v1"
 
-    def test_init_uses_aws_bearer_token_fallback(self):
+    @patch("membrain.reasoning.bedrock.OpenAI")
+    def test_init_uses_aws_bearer_token_fallback(self, mock_openai):
         """Test initialization falls back to AWS_BEARER_TOKEN_BEDROCK."""
         with patch.dict(os.environ, {
             "BEDROCK_REASONING_MODEL_ID": "zai.glm-4.7",
@@ -100,7 +103,7 @@ class TestBedrockReasoningClientInitialization:
     def test_init_default_region(self):
         """Test default region when not specified."""
         with patch.dict(os.environ, {"BEDROCK_REASONING_MODEL_ID": "test-model"}, clear=True):
-            with patch("openai.OpenAI") as mock_openai:
+            with patch("membrain.reasoning.bedrock.OpenAI") as mock_openai:
                 mock_openai.return_value = Mock()
                 client = BedrockReasoningClient(api_key="test-key")
                 assert client.region == "us-east-1"
@@ -109,7 +112,7 @@ class TestBedrockReasoningClientInitialization:
         """Test that missing model_id with no default uses default."""
         # The default is now zai.glm-4.7, so this test verifies the default works
         with patch.dict(os.environ, {}, clear=True):
-            with patch("openai.OpenAI") as mock_openai:
+            with patch("membrain.reasoning.bedrock.OpenAI") as mock_openai:
                 mock_openai.return_value = Mock()
                 client = BedrockReasoningClient(api_key="test-key")
                 assert client.model_id == "zai.glm-4.7"

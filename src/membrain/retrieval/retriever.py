@@ -237,6 +237,7 @@ class BeliefRetriever:
         # CockroachDB query using <=> (cosine distance) operator
         # We order by cosine distance ASC (most similar first)
         # Similarity = 1 - distance
+        # Only return active beliefs (canonical operational beliefs)
         sql = """
             SELECT 
                 id,
@@ -248,6 +249,7 @@ class BeliefRetriever:
                 1 - (embedding <=> %s::vector) AS similarity
             FROM beliefs
             WHERE embedding IS NOT NULL
+              AND status = 'active'
             ORDER BY embedding <=> %s::vector
             LIMIT %s
         """

@@ -6,6 +6,8 @@ from typing import List
 from datetime import datetime
 from contextlib import contextmanager
 
+from conftest import create_mock_db, MockConnection, MockCursor
+
 from membrain.retrieval import (
     BeliefCandidate,
     BeliefRetriever,
@@ -26,50 +28,6 @@ from membrain.embeddings import (
     create_embedding_provider,
 )
 from membrain.db.connection import get_connection
-
-
-class MockCursor:
-    """Mock cursor that properly supports context manager protocol."""
-    def __init__(self, fetchall_return_value=None):
-        self._fetchall_return_value = fetchall_return_value or []
-        self.execute_calls = []
-    
-    def __enter__(self):
-        return self
-    
-    def __exit__(self, *args):
-        return False
-    
-    def execute(self, sql, params=None):
-        self.execute_calls.append((sql, params))
-    
-    def fetchall(self):
-        return self._fetchall_return_value
-
-
-class MockConnection:
-    """Mock connection that returns a mock cursor."""
-    def __init__(self, cursor_return_value=None):
-        self._cursor = MockCursor(cursor_return_value)
-        self.closed = False
-    
-    def cursor(self):
-        return self._cursor
-    
-    def close(self):
-        self.closed = True
-    
-    def __enter__(self):
-        return self
-    
-    def __exit__(self, *args):
-        self.close()
-        return False
-
-
-def create_mock_db(cursor_return_value=None):
-    """Create a properly mocked database connection."""
-    return MockConnection(cursor_return_value), None
 
 
 class TestBeliefCandidate:
@@ -739,6 +697,77 @@ class TestBeliefRetrieverParameterizedSQL:
         retriever.retrieve_similar_beliefs("test query", limit=7)
         
         assert captured["params"][2] == 7
+
+
+class TestBeliefRetrieverStatusFilter:
+    """Tests for status filtering in retrieval.
+    
+    These tests verify that the SQL query used for operational retrieval
+    includes the status = 'active' filter so that revised beliefs are
+    never returned as candidates. The mock DB cannot execute the WHERE
+    clause, so we assert on the SQL text rather than on row filtering.
+    """
+
+    @patch("membrain.retrieval.retriever.get_connection")
+    def test_sql_includes_status_active_filter(self, mock_get_conn):
+        """Test that SQL query includes status = 'active' filter."""
+        mock_provider = Mock(spec=EmbeddingProvider)
+        mock_provider.embed.return_value = EmbeddingResult(
+            vector=[0.1] * EXPECTED_EMBEDDING_DIMENSION,
+            dimension=EXPECTED_EMBEDDING_DIMENSION,
+            model_id="test",
+            provider="test",
+        )
+        mock_conn = create_mock_db([])[0]
+        mock_get_conn.return_value = mock_conn
+
+        captured = {"sql": None}
+
+        original_execute = mock_conn._cursor.execute
+        def capture_execute(sql, params):
+            captured["sql"] = sql
+            original_execute(sql, params)
+        mock_conn._cursor.execute = capture_execute
+
+        retriever = BeliefRetriever(embedding_provider=mock_provider)
+        retriever.retrieve_similar_beliefs("test query")
+
+        assert captured["sql"] is not None
+        assert "status = 'active'" in captured["sql"]
+        assert "embedding IS NOT NULL" in captured["sql"]
+
+    @patch("membrain.retrieval.retriever.get_connection")
+    def test_sql_filter_excludes_revised_status(self, mock_get_conn):
+        """Test that SQL does not allow status='revised' to leak through.
+
+        Asserts the absence of any OR-branch that would also match revised
+        beliefs (e.g. `status = 'active' OR status = 'revised'`).
+        """
+        mock_provider = Mock(spec=EmbeddingProvider)
+        mock_provider.embed.return_value = EmbeddingResult(
+            vector=[0.1] * EXPECTED_EMBEDDING_DIMENSION,
+            dimension=EXPECTED_EMBEDDING_DIMENSION,
+            model_id="test",
+            provider="test",
+        )
+        mock_conn = create_mock_db([])[0]
+        mock_get_conn.return_value = mock_conn
+
+        captured = {"sql": None}
+        original_execute = mock_conn._cursor.execute
+        def capture_execute(sql, params):
+            captured["sql"] = sql
+            original_execute(sql, params)
+        mock_conn._cursor.execute = capture_execute
+
+        retriever = BeliefRetriever(embedding_provider=mock_provider)
+        retriever.retrieve_similar_beliefs("test query")
+
+        sql_upper = captured["sql"].upper()
+        # No OR branch should allow revised beliefs through.
+        assert "'REVISED'" not in sql_upper, (
+            "Operational retrieval SQL must not match status='revised'"
+        )
 
 
 class TestBeliefRetrieverDimensionEnforcement:
