@@ -172,3 +172,104 @@ def test_imports_work():
     assert callable(get_belief)
     assert callable(get_decision)
     assert callable(get_dependencies_for_belief)
+
+
+def test_establishment_policy_constants():
+    """Test the deterministic establishment policy constants (technical design §8.3)."""
+    from membrain.db.consistency import (
+        ESTABLISHMENT_NEW_CONFIDENCE,
+        ESTABLISHMENT_NEW_STATUS,
+    )
+
+    assert ESTABLISHMENT_NEW_CONFIDENCE == 0.85
+    assert ESTABLISHMENT_NEW_STATUS == "active"
+
+
+def test_establishment_input_creation():
+    """Test that EstablishmentInput can be created with valid data."""
+    from membrain.db.consistency import EstablishmentInput
+
+    input_data = EstablishmentInput(
+        supersedes_belief_id=UUID("12345678-1234-5678-1234-567812345678"),
+        statement="Deploy 742 contributed to the outage",
+        evidence_content="Post-deploy metrics confirm correlation",
+        evidence_source="monitoring-system",
+        evidence_agent_id="agent-e",
+        agent_id="agent-e",
+    )
+
+    assert input_data.supersedes_belief_id == UUID("12345678-1234-5678-1234-567812345678")
+    assert input_data.statement == "Deploy 742 contributed to the outage"
+    assert input_data.evidence_content == "Post-deploy metrics confirm correlation"
+
+
+def test_establishment_input_validation():
+    """Test establishment input validation."""
+    from membrain.db.consistency import (
+        EstablishmentInput,
+        ValidationError,
+        _validate_establishment_input,
+    )
+
+    base = {
+        "supersedes_belief_id": UUID("12345678-1234-5678-1234-567812345678"),
+        "statement": "Statement",
+        "evidence_content": "Evidence",
+        "evidence_source": "Source",
+        "evidence_agent_id": "Agent",
+        "agent_id": "Agent",
+    }
+    # Valid input passes
+    _validate_establishment_input(EstablishmentInput(**base))
+
+    # Empty statement
+    with pytest.raises(ValidationError, match="statement cannot be empty"):
+        _validate_establishment_input(EstablishmentInput(**{**base, "statement": "  "}))
+
+    # Empty evidence content
+    with pytest.raises(ValidationError, match="evidence_content cannot be empty"):
+        _validate_establishment_input(EstablishmentInput(**{**base, "evidence_content": ""}))
+
+    # Empty evidence source
+    with pytest.raises(ValidationError, match="evidence_source cannot be empty"):
+        _validate_establishment_input(EstablishmentInput(**{**base, "evidence_source": ""}))
+
+    # Empty evidence agent
+    with pytest.raises(ValidationError, match="evidence_agent_id cannot be empty"):
+        _validate_establishment_input(EstablishmentInput(**{**base, "evidence_agent_id": ""}))
+
+    # Empty establishing agent
+    with pytest.raises(ValidationError, match="agent_id cannot be empty"):
+        _validate_establishment_input(EstablishmentInput(**{**base, "agent_id": ""}))
+
+
+def test_establishment_result_dataclass():
+    """Test that EstablishmentResult can be created and has expected fields."""
+    from membrain.db.consistency import EstablishmentResult
+
+    result = EstablishmentResult(
+        belief_id=UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+        supersedes_belief_id=UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
+        evidence_id=UUID("cccccccc-cccc-cccc-cccc-cccccccccccc"),
+        confidence=0.85,
+        status="active",
+    )
+
+    assert result.belief_id == UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    assert result.supersedes_belief_id == UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+    assert result.evidence_id == UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")
+    assert result.confidence == 0.85
+    assert result.status == "active"
+
+
+def test_establishment_api_importable():
+    """Test that the establishment API is importable."""
+    from membrain.db.consistency import (
+        EstablishmentInput,
+        EstablishmentResult,
+        establish_belief_generation,
+    )
+
+    assert callable(establish_belief_generation)
+    assert EstablishmentInput is not None
+    assert EstablishmentResult is not None

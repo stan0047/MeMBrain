@@ -93,6 +93,8 @@ A belief is either `active` or `revised`, with exactly two transitions:
 
 A revised belief is never resurrected. When the underlying claim is re-established, memBrain inserts a **new** active belief that supersedes the old one; the revised belief stays `revised` and both its evidence and the re-affirming evidence remain auditable. Decisions invalidated by the revision stay `invalid` until an explicit approval operation re-binds them to the new active belief.
 
+Establishment is exposed as `establish_belief_generation()` in the consistency kernel: it inserts the new `active` generation (confidence `0.85`) with `supersedes_belief_id` pointing at the revised belief, attaches the supporting evidence to the new generation, and leaves all decisions/actions untouched. `revise_belief()` refuses any `revised -> active` transition.
+
 ## Decision Dependency Graph
 
 memBrain tracks explicit belief-to-decision relationships through a `dependencies` table using a composite primary key `(belief_id, decision_id)`. Each link represents a direct dependency: a proposed or approved decision relies on a canonical belief.
