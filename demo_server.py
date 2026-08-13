@@ -13,9 +13,11 @@ Reuses existing memBrain kernels:
 from __future__ import annotations
 
 import os
+import time
 from typing import Optional
-from uuid import UUID, uuid4
+from uuid import UUID
 
+import psycopg
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
@@ -42,6 +44,12 @@ app = FastAPI(title="memBrain Hackathon Demo", version="0.1.0")
 
 _DEMO_SEEDED = False
 
+# Deterministic IDs for the demo scenario so seeding is idempotent across
+# concurrent first-requests and across multiple containers.
+DEMO_B1_ID = UUID("10000000-0000-4000-8000-000000000001")
+DEMO_D1_ID = UUID("20000000-0000-4000-8000-000000000001")
+DEMO_A1_ID = UUID("30000000-0000-4000-8000-000000000001")
+
 
 class IncidentRequest(BaseModel):
     """JSON body for POST /api/incidents."""
@@ -67,6 +75,14 @@ def _ensure_demo_seeded() -> None:
     - B1: "Latency began after deployment 742." (active belief)
     - D1: "Rollback deployment 742." (decision depending on B1)
     - A1: "Execute rollback 742." (pending action for D1)
+
+    Seeding is idempotent and safe under concurrent first-requests:
+    - A single CockroachDB transaction with the standard retry protocol
+      (SAVEPOINT cockroach_restart) restarts from fresh canonical state on
+      serialization conflicts (SQLSTATE 40001).
+    - Inserts use deterministic UUIDs with ON CONFLICT DO NOTHING, so even if
+      two containers seed at once, exactly one copy of the demo state is
+      written.
     """
     global _DEMO_SEEDED
     if _DEMO_SEEDED:
@@ -80,75 +96,109 @@ def _ensure_demo_seeded() -> None:
 
     from membrain.db.connection import get_connection
 
-    conn = get_connection()
+    embedding_vector = None
+    for attempt in range(6):
+        conn = get_connection()
+        try:
+            # Manage the transaction manually so a CockroachDB serialization
+            # failure (SQLSTATE 40001) can be rolled back and retried from
+            # fresh canonical state without losing the connection.
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("BEGIN")
+                try:
+                    # Use the advanced client-side transaction retry protocol
+                    # as documented by CockroachDB.
+                    cur.execute("SAVEPOINT cockroach_restart")
 
-    try:
-        with conn.cursor() as cur:
-            # Check if B1 already exists
-            cur.execute(
-                "SELECT id FROM beliefs WHERE statement ILIKE '%Latency began after deployment%'"
-            )
-            if cur.fetchone() is not None:
-                _DEMO_SEEDED = True
-                return
+                    # Check if the demo belief already exists. This catches a
+                    # DB seeded by an older build that used random UUIDs, and
+                    # re-checks fresh canonical state after a 40001 retry.
+                    cur.execute(
+                        "SELECT id FROM beliefs WHERE statement ILIKE '%Latency began after deployment%'"
+                    )
+                    if cur.fetchone() is not None:
+                        cur.execute("RELEASE SAVEPOINT cockroach_restart")
+                        cur.execute("COMMIT")
+                        _DEMO_SEEDED = True
+                        return
 
-            # Embed B1 with the real configured embedding provider (Voyage).
-            # No fake/demo embeddings.
-            try:
-                provider = create_embedding_provider()
-                b1_embedding = provider.embed("Latency began after deployment 742.")
-            except Exception as e:
-                raise RuntimeError(
-                    "Demo seeding requires a working embedding provider. "
-                    "Set EMBEDDING_PROVIDER=voyage and VOYAGE_API_KEY, or use the "
-                    f"configured provider. Seeding failed: {e}"
-                ) from e
+                    # Embed B1 with the real configured embedding provider (Voyage).
+                    # No fake/demo embeddings. Computed lazily and reused across retries.
+                    if embedding_vector is None:
+                        try:
+                            provider = create_embedding_provider()
+                            embedding_vector = provider.embed(
+                                "Latency began after deployment 742."
+                            ).vector
+                        except Exception as e:
+                            raise RuntimeError(
+                                "Demo seeding requires a working embedding provider. "
+                                "Set EMBEDDING_PROVIDER=voyage and VOYAGE_API_KEY, or use the "
+                                f"configured provider. Seeding failed: {e}"
+                            ) from e
 
-            b1_id = uuid4()
-            d1_id = uuid4()
-            a1_id = uuid4()
+                    # Create B1 as active belief with its real embedding.
+                    # ON CONFLICT DO NOTHING keeps seeding idempotent if a
+                    # concurrent container already wrote the same deterministic ID.
+                    cur.execute(
+                        """
+                        INSERT INTO beliefs (id, statement, confidence, status, embedding, created_at, updated_at)
+                        VALUES (%s, 'Latency began after deployment 742.', 0.85, 'active', %s::vector, now(), now())
+                        ON CONFLICT (id) DO NOTHING
+                        """,
+                        (str(DEMO_B1_ID), str(embedding_vector)),
+                    )
 
-            # Create B1 as active belief with its real embedding.
-            cur.execute(
-                """
-                INSERT INTO beliefs (id, statement, confidence, status, embedding, created_at, updated_at)
-                VALUES (%s, 'Latency began after deployment 742.', 0.85, 'active', %s::vector, now(), now())
-                """,
-                (str(b1_id), str(b1_embedding.vector)),
-            )
+                    # Create D1 decision (approved so the revision can invalidate it).
+                    cur.execute(
+                        """
+                        INSERT INTO decisions (id, description, status, created_by_agent, created_at, updated_at)
+                        VALUES (%s, 'Rollback deployment 742.', 'approved', 'demo-agent', now(), now())
+                        ON CONFLICT (id) DO NOTHING
+                        """,
+                        (str(DEMO_D1_ID),),
+                    )
 
-            # Create D1 decision (approved so the revision can invalidate it).
-            cur.execute(
-                """
-                INSERT INTO decisions (id, description, status, created_by_agent, created_at, updated_at)
-                VALUES (%s, 'Rollback deployment 742.', 'approved', 'demo-agent', now(), now())
-                """,
-                (str(d1_id),),
-            )
+                    # Create dependency B1 -> D1
+                    cur.execute(
+                        """
+                        INSERT INTO dependencies (belief_id, decision_id, dependency_type)
+                        VALUES (%s, %s, 'depends_on')
+                        ON CONFLICT (belief_id, decision_id) DO NOTHING
+                        """,
+                        (str(DEMO_B1_ID), str(DEMO_D1_ID)),
+                    )
 
-            # Create dependency B1 -> D1
-            cur.execute(
-                """
-                INSERT INTO dependencies (belief_id, decision_id, dependency_type)
-                VALUES (%s, %s, 'depends_on')
-                """,
-                (str(b1_id), str(d1_id)),
-            )
+                    # Create A1 action for D1
+                    cur.execute(
+                        """
+                        INSERT INTO actions (id, decision_id, status, execution_ref, created_at, updated_at)
+                        VALUES (%s, %s, 'pending', 'exec-ref-742', now(), now())
+                        ON CONFLICT (id) DO NOTHING
+                        """,
+                        (str(DEMO_A1_ID), str(DEMO_D1_ID)),
+                    )
 
-            # Create A1 action for D1
-            cur.execute(
-                """
-                INSERT INTO actions (id, decision_id, status, execution_ref, created_at, updated_at)
-                VALUES (%s, %s, 'pending', 'exec-ref-742', now(), now())
-                """,
-                (str(a1_id), str(d1_id)),
-            )
+                    cur.execute("RELEASE SAVEPOINT cockroach_restart")
+                    cur.execute("COMMIT")
+                except Exception:
+                    conn.rollback()
+                    raise
 
-            conn.commit()
-    finally:
-        conn.close()
+            _DEMO_SEEDED = True
+            return
 
-    _DEMO_SEEDED = True
+        except psycopg.OperationalError as e:
+            conn.rollback()
+            # Restart the complete transaction from fresh canonical state on
+            # serialization conflicts.
+            if e.sqlstate == "40001" and attempt < 5:
+                time.sleep(0.05 * (2 ** attempt))
+                continue
+            raise
+        finally:
+            conn.close()
 
 
 # ---------------------------------------------------------------------------

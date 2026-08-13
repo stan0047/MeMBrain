@@ -271,9 +271,10 @@ The repository currently contains the project concept and technical design. Impl
 | Contradiction pipeline | ✅ |
 | Evidence processing orchestration | ✅ |
 | Concurrency test | ✅ |
-| Blast Radius UI | Planned |
-| Agent reincarnation demo | Planned |
+| Blast Radius UI | ✅ |
+| Agent reincarnation demo | ✅ |
 | Agentic incident response workflow | ✅ |
+| Public AWS deployment (ECS + ALB) | ✅ |
 
 ## Repository Structure
 
@@ -811,6 +812,31 @@ complete memBrain agentic-memory workflow end to end: evidence in, belief
 revision, decision invalidation, blast radius, action blocking, and
 supersession — all driven by the existing domain kernels against real
 CockroachDB state.
+
+### Public deployment
+
+The demo is deployed publicly on AWS ECS Fargate behind an internet-facing
+Application Load Balancer:
+
+**URL:** <http://membrain-demo-alb-1734428289.us-east-1.elb.amazonaws.com>
+
+| AWS service | Role in the deployment |
+|---|---|
+| Amazon ECR | Hosts the `membrain-demo` container image |
+| Amazon ECS (Fargate) | Runs the demo server (1 task, 0.25 vCPU / 0.5 GB) |
+| Application Load Balancer | Stable public DNS, routes :80 → task :8000, health-checks `/api/health` |
+| AWS Systems Manager Parameter Store | SecureString secrets (`DATABASE_URL`, `VOYAGE_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`, ...) injected as `valueFrom` into the task |
+| Amazon Bedrock (Mantle) | GLM 4.7 contradiction reasoning |
+| Amazon CloudWatch Logs | Container logs (`/ecs/membrain-demo`) |
+| CockroachDB Cloud | Durable canonical state (external to AWS) |
+
+The container runs the exact image built from this repository
+(`Dockerfile`, `python:3.12-slim`, `pip install --no-cache-dir ".[demo]"`).
+No secrets are baked into the image — all secrets are injected at runtime from
+SSM Parameter Store. Seeding is lazy: on the first request the server inserts
+the deterministic demo scenario (B1/D1/A1) if it is missing, using a single
+retryable CockroachDB transaction so concurrent first-requests can never create
+duplicates.
 
 ### How to configure Voyage
 
