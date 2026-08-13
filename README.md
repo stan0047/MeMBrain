@@ -573,6 +573,82 @@ elif result.outcome == ProcessingOutcome.REVIEW_REQUIRED:
     print(f"Ambiguous contradiction selection: {result.error_message}")
 ```
 
+## Action Execution Guard
+
+The action layer is a **safety guard, not an executor**. It owns the safe
+transition of an action to `executed` and performs **no external side effects**
+(no AWS/Kubernetes/shell/HTTP/notifications/agent remediation).
+
+### The flow
+
+```text
+Evidence
+    │
+    ▼
+Belief revision (revise_belief)
+    │
+    ▼
+Dependent approved decision → invalid (atomic)
+    │
+    ▼
+Execution-time guard (execute_action)
+    │
+    ▼
+Safe action state transition: pending → executed
+```
+
+The guard deliberately re-checks **canonical database state at execution time**.
+It never relies on application-cached state, so a stale decision cannot become an
+executed action.
+
+### Invariant
+
+> **NO INVALID DECISION MAY BECOME AN EXECUTED ACTION.**
+
+`execute_action()` only transitions an action to `executed` when, inside **one
+transaction**, all of the following hold at execution time:
+
+1. The action is `pending` (not already executed/failed).
+2. The associated decision is `approved`.
+3. Every belief the decision depends on is `active`.
+4. All checks and the transition commit atomically.
+
+If a belief is later revised, `revise_belief()` atomically invalidates the
+dependent approved decisions. Any subsequent `execute_action()` attempt then sees
+the invalid decision / non-active belief and is rejected with an explicit domain
+error, leaving the action `pending`.
+
+### API
+
+```python
+from membrain.actions import (
+    create_action,
+    get_action,
+    list_actions,
+    execute_action,
+)
+
+action = create_action(decision_id, execution_ref="deploy-ref-001")
+result = execute_action(action.id, execution_ref="deploy-ref-001")
+print(result.status)  # "executed"
+```
+
+- `create_action(decision_id, execution_ref=None)` — creates a `pending` action
+  for an existing decision; raises `DecisionNotFoundError` if the decision does
+  not exist.
+- `get_action(action_id)` / `list_actions(status=None)` — read the action layer.
+- `execute_action(action_id, execution_ref=None)` — the guard. `execution_ref`
+  is **metadata only**: it is persisted only on a successful transition, is
+  never interpreted as shell/HTTP/AWS/Kubernetes instructions, and must never
+  contain credentials or secrets.
+
+### Failure semantics
+
+Failed guard checks raise explicit domain errors (`DecisionNotApprovedError`,
+`DependencyBeliefNotActiveError`, `ActionNotFoundError`,
+`ActionAlreadyExecutedError`, `ActionNotPendingError`, ...) and the transaction
+rolls back, leaving the action `pending` with no partial state.
+
 ## Hackathon Context
 
 memBrain is being developed for the **CockroachDB × AWS Hackathon — Build with Agentic Memory**.
