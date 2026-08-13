@@ -82,6 +82,50 @@ When B17 is revised, memBrain identifies the downstream state affected by that c
 
 The MVP uses explicit dependencies so the behavior is deterministic and auditable.
 
+## Decision Dependency Graph
+
+memBrain tracks explicit belief-to-decision relationships through a `dependencies` table using a composite primary key `(belief_id, decision_id)`. Each link represents a direct dependency: a proposed or approved decision relies on a canonical belief.
+
+### States
+
+Decisions follow a strict state machine:
+
+- `proposed` — can be evaluated and approved
+- `approved` — operationally actionable; must not remain actionable after its prerequisites are invalidated
+- `invalid` — must not become actionable without an explicit domain operation
+- `executed` — historical completion; does not silently revert to approved
+
+### Dependency API
+
+The `membrain.decisions` package provides domain-level operations:
+
+- `create_decision()`
+- `get_decision()` / `list_decisions()`
+- `approve_decision()` — enforces the conservative invariant: a decision cannot be approved if any dependency refers to a belief whose current status is not `active`
+- `invalidate_decision()`
+- `create_dependency()` — validates both belief and decision exist; prevents duplicates via composite PK
+- `get_decision_dependencies()` / `get_dependent_decisions()`
+- `get_belief_blast_radius()` — read-only counterfactual query
+
+### Approval Invariant
+
+> A decision cannot be approved if any of its dependencies refer to a belief whose current status is not `active`.
+
+This invariant is enforced transactionally inside the consistency layer. When `revise_belief()` updates a belief to `revised`, all dependent `approved` decisions are atomically set to `invalid` within the same CockroachDB transaction.
+
+## Counterfactual Blast Radius
+
+When a belief changes, memBrain can inspect affected decisions without mutating state.
+
+The blast-radius API (`get_belief_blast_radius`) distinguishes:
+
+- `approved` decisions — immediately operationally affected (`is_operationally_affected = True`)
+- `proposed` decisions — logically affected but not currently actionable
+- `invalid` decisions — already invalid; preserved as historical status (`is_historically_affected = True`)
+- `executed` decisions — historical; not undoable (`is_executed = True`)
+
+The operation is safe to run repeatedly and uses only parameterized SQL against existing indexes (`idx_dependencies_belief_id`, `idx_decisions_status`).
+
 ## Why CockroachDB?
 
 CockroachDB is the canonical state layer.
