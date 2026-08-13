@@ -804,7 +804,168 @@ Failed guard checks raise explicit domain errors (`DecisionNotApprovedError`,
 `ActionAlreadyExecutedError`, `ActionNotPendingError`, ...) and the transaction
 rolls back, leaving the action `pending` with no partial state.
 
-## Hackathon Context
+## Live Demo
+
+The demo is a small HTTP API + single-page UI that walks a judge through the
+complete memBrain agentic-memory workflow end to end: evidence in, belief
+revision, decision invalidation, blast radius, action blocking, and
+supersession — all driven by the existing domain kernels against real
+CockroachDB state.
+
+### How to configure Voyage
+
+Voyage AI provides the 1024-dim embeddings stored in CockroachDB's
+`VECTOR(1024)` column.
+
+```bash
+export EMBEDDING_PROVIDER=voyage
+export VOYAGE_API_KEY=pa-...
+export VOYAGE_EMBEDDING_MODEL_ID=voyage-4-lite
+```
+
+Voyage is an external embedding service (not an AWS service).
+
+### How to configure Bedrock
+
+GLM 4.7 reasoning runs through Amazon Bedrock Mantle (OpenAI-compatible
+Chat Completions endpoint):
+
+```bash
+export BEDROCK_REASONING_MODEL_ID=zai.glm-4.7
+export AWS_REGION=us-east-1
+export AWS_BEARER_TOKEN_BEDROCK=your-bearer-token
+```
+
+### How to configure CockroachDB
+
+Set `DATABASE_URL` to your CockroachDB Cloud connection string and apply the
+schema migrations once:
+
+```bash
+export DATABASE_URL="postgresql://user:password@host:26257/dbname?sslmode=verify-full"
+python -m membrain.db.migrations
+```
+
+### How to start the demo
+
+```bash
+pip install -r requirements.txt
+pip install -e ".[demo]"
+python -m uvicorn demo_server:app --host 0.0.0.0 --port 8000
+```
+
+Open <http://localhost:8000>. On first request the server seeds a deterministic
+demo scenario into CockroachDB (if empty):
+
+- **B1** — `"Latency began after deployment 742."` (active)
+- **D1** — `"Rollback deployment 742."` depends on B1 (proposed)
+- **A1** — pending action for D1
+
+### Example incident
+
+Submit (via the UI or `POST /api/incidents`):
+
+```json
+{
+  "evidence_content": "Latency began before deployment 742 was deployed.",
+  "source": "monitoring-system",
+  "agent_id": "demo-agent"
+}
+```
+
+### Expected result
+
+1. Voyage embeds the evidence; CockroachDB vector search retrieves **B1**.
+2. GLM 4.7 (Bedrock Mantle) judges the evidence as a contradiction.
+3. `revise_belief()` marks **B1 → REVISED** (0.15) in one transaction and
+   atomically invalidates **D1**.
+4. Blast radius shows **D1 → INVALID** (still tagged to B1).
+5. The action guard blocks **A1** with `Decision D1 is not approved`.
+
+Then submit supporting evidence against the revised belief:
+
+```json
+{
+  "evidence_content": "Post-incident review confirms correlation with deployment 742.",
+  "source": "post-incident-review",
+  "agent_id": "demo-agent",
+  "revised_belief_id": "<B1 id>",
+  "statement": "Latency began after deployment 742 was confirmed."
+}
+```
+
+Expected: **B2 → ACTIVE**, `B2.supersedes_belief_id = B1`, **B1 stays REVISED**,
+**D1 stays INVALID**, **A1 stays blocked**. Dependencies never transfer
+automatically to B2.
+
+## How MeMBrain Uses CockroachDB
+
+### Persistent beliefs
+
+CockroachDB is the canonical system of record. Beliefs, evidence, revision
+history, decisions, dependencies, and actions all live in distributed SQL
+tables. Beliefs carry a `status` (`active`/`revised`), a deterministic
+`confidence`, a monotonic `version`, and a `supersedes_belief_id` that records
+the belief-generation lineage.
+
+### VECTOR(1024) semantic retrieval
+
+Each belief stores a 1024-dimensional Voyage embedding in a
+`VECTOR(1024)` column. A CockroachDB vector index
+(`idx_beliefs_embedding_cosine`, `vector_cosine_ops`) powers the cosine-distance
+`<=>` operator used by `BeliefRetriever` to find semantically related beliefs.
+Vector search is candidate discovery only — it never determines truth.
+
+### Transactional belief revision
+
+`revise_belief()` runs one CockroachDB transaction that records the evidence,
+writes an immutable revision-history row, updates the belief to `revised`,
+and atomically invalidates every dependent `approved` decision. Serialization
+conflicts (SQLSTATE 40001) are retried from fresh canonical state.
+
+### Decision dependencies
+
+A `dependencies` table (composite key `(belief_id, decision_id)`) records which
+decisions rely on which beliefs. Decisions follow
+`proposed → approved → executed` (or `proposed → invalid`), and a decision
+cannot be approved if any dependency belief is not `active`.
+
+### Blast radius
+
+`get_belief_blast_radius()` is a read-only, lifecycle-aware counterfactual
+query. For a belief it returns its full supersession lineage plus every affected
+decision, each tagged with the belief it actually depends on. Dependents of a
+revised belief stay tagged to that belief even after a superseding generation
+exists.
+
+### Action execution safety
+
+`execute_action()` is a transactional guard: it only transitions a `pending`
+action to `executed` when, in one transaction, the decision is `approved` and
+every dependency belief is `active`. After a belief revision invalidates a
+decision, any later execution attempt is rejected and the action stays
+`pending`. No invalid decision can become an executed action.
+
+## Hackathon Requirement Check
+
+CockroachDB technologies in use:
+
+1. **CockroachDB Distributed Vector Indexing** — Voyage embeddings are stored
+   in `VECTOR(1024)` columns and queried with CockroachDB's vector index and
+   cosine-distance operator for semantic retrieval.
+2. **CockroachDB Cloud** — persistent transactional memory and distributed SQL
+   system of record for beliefs, evidence, revisions, decisions, dependencies,
+   and actions.
+
+The Managed MCP Server / ccloud / Agent Skills are **not** integrated in this
+repository and are **not** claimed here.
+
+AWS:
+
+1. **Amazon Bedrock** — GLM 4.7 contradiction reasoning (Bedrock Mantle).
+
+Voyage is an external embedding service, not an AWS service, and is presented
+as such.
 
 memBrain is being developed for the **CockroachDB × AWS Hackathon — Build with Agentic Memory**.
 
