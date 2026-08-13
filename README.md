@@ -118,7 +118,7 @@ The `membrain.decisions` package provides domain-level operations:
 - `invalidate_decision()`
 - `create_dependency()` — validates both belief and decision exist; prevents duplicates via composite PK
 - `get_decision_dependencies()` / `get_dependent_decisions()`
-- `get_belief_blast_radius()` — read-only counterfactual query
+- `get_belief_blast_radius()` — read-only lifecycle-aware counterfactual query (returns a `BlastRadiusReport`)
 - `get_superseding_generations()` — read-only belief-generation lineage query
 
 ### Approval Invariant
@@ -131,21 +131,23 @@ This invariant is enforced transactionally inside the consistency layer. When `r
 
 When a belief changes, memBrain can inspect affected decisions without mutating state.
 
-The blast-radius API (`get_belief_blast_radius`) distinguishes:
+The blast-radius API (`get_belief_blast_radius`) is lifecycle-aware: for a historical/revised belief it returns a `BlastRadiusReport` exposing the belief's full supersession lineage (all generations, never a single canonical one) alongside the affected decisions. Each decision carries its own `relevant_belief_id`, so B1's dependents stay tagged with B1 and a superseding generation's dependents are reported independently — dependencies are never transferred or merged.
+
+The report distinguishes:
 
 - `approved` decisions — immediately operationally affected (`is_operationally_affected = True`)
 - `proposed` decisions — logically affected but not currently actionable
 - `invalid` decisions — already invalid; preserved as historical status (`is_historically_affected = True`)
 - `executed` decisions — historical; not undoable (`is_executed = True`)
 
-The operation is safe to run repeatedly and uses only parameterized SQL against existing indexes (`idx_dependencies_belief_id`, `idx_decisions_status`).
+The operation is safe to run repeatedly (idempotent, read-only) and uses only parameterized SQL against existing indexes (`idx_dependencies_belief_id`, `idx_decisions_status`).
 
 ### Two graphs stay distinct
 
 Revisions and supersession form a **belief-generation graph** (`beliefs.supersedes_belief_id`), which is separate from the **decision blast radius** graph (`dependencies`).
 
-- `get_belief_blast_radius(B1)` answers *"what decisions depend on B1?"* — the historical blast radius stays attached to B1, even after B1 is revised.
-- `get_superseding_generations(B1)` answers *"what new generation(s) replaced B1?"* — every belief whose `supersedes_belief_id` points at B1, ordered chronologically.
+- `get_belief_blast_radius(B1)` answers *"what decisions across B1's full supersession lineage depend on it?"* — returns a `BlastRadiusReport` exposing every superseding generation (`superseding_generations`) plus the affected decisions (`dependents`), each tagged with its own `relevant_belief_id`. B1's historical blast radius stays attached to B1, even after B1 is revised; dependencies are never transferred to B2/B3.
+- `get_superseding_generations(B1)` answers *"what new generation(s) replaced B1?"* — every belief whose `supersedes_belief_id` points at B1, ordered by `created_at` (stable tie-breaker on belief id).
 
 Supersession changes which generation currently carries a claim; it never transfers, mutates, or reinterprets B1's decision dependencies. Both queries are strictly read-only (parameterized `SELECT` only, no DML).
 

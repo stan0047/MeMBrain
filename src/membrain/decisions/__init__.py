@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from membrain.decisions.api import (
     BlastRadiusResult,
+    BlastRadiusReport,
     BeliefGeneration,
     create_decision,
     get_decision,
@@ -17,6 +18,7 @@ from membrain.decisions.api import (
 
 __all__ = [
     "BlastRadiusResult",
+    "BlastRadiusReport",
     "BeliefGeneration",
     "create_decision",
     "get_decision",

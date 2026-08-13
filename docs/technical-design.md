@@ -255,11 +255,24 @@ No in-scope operation may transition `revised -> active`. `revise_belief` and th
 
 `get_superseding_generations(B1)` in `membrain.decisions` answers the belief-generation-graph question *"what new generation(s) replaced B1?"*:
 
-- It returns every belief whose `supersedes_belief_id = B1`, ordered by `created_at`.
+- It returns every belief whose `supersedes_belief_id = B1`.
+- Ordering is deterministic: `created_at ASC`, with `id ASC` as a stable tie-breaker.
 - It is strictly read-only: parameterized `SELECT` only, never DML, never mutates canonical state.
 - A historical belief may have multiple superseding generations; `status = 'active'` entries among them are the operationally current carriers of the claim.
 
 Supersession changes the **current generation** graph, not the **decision blast radius** graph. `get_superseding_generations(B1)` never transfers, mutates, or reinterprets B1's decision dependencies; the historical blast radius (see §14 / `get_belief_blast_radius`) remains attached to B1. Dependencies are never copied onto the new generation.
+
+### 8.10 Lifecycle-aware blast radius (read-only)
+
+`get_belief_blast_radius(B1)` returns a `BlastRadiusReport` that is lifecycle-aware:
+
+- It exposes B1's **full supersession lineage** via `get_superseding_generations(B1)` — all generations B2, B3, ... in deterministic order (never a single canonical generation).
+- Every affected decision carries its own `relevant_belief_id`:
+  - B1's dependents remain tagged with B1 (dependencies are never transferred to B2/B3).
+  - A superseding generation's own dependents are reported independently, tagged with that generation — they are never merged into B1's blast radius.
+- The report is strictly read-only: it never invalidates decisions, never executes actions, and never mutates canonical state. Repeated calls are idempotent.
+
+Establishment never auto-reapproves decisions invalidated by a revision, so an `invalid` decision stays `invalid` even when B2/B3 exist, and its action stays blocked (§11). The status semantics are unchanged: `approved` = operationally affected, `proposed` = logically affected, `invalid` = historically affected, `executed` = historical.
 
 ## 9. Authoritative Revision Transaction
 
@@ -421,6 +434,17 @@ D42 -> INVALID
 The dependency remains as historical provenance.
 
 The generation graph is separate: when B17 is superseded by B18 (`B18.supersedes_belief_id = B17`), the historical blast radius of B17 stays intact while B18 carries no inherited dependents. `get_superseding_generations(B17)` (§8.9) exposes the replacement generation; `get_belief_blast_radius(B17)` (§14) exposes the untouched historical dependents.
+
+`get_belief_blast_radius(B1)` is lifecycle-aware (§8.10). It returns a `BlastRadiusReport` whose `superseding_generations` list contains every generation that replaced B1 (deterministically ordered by `created_at`, `id` tie-breaker — never a single canonical generation), and whose `dependents` list contains the affected decisions across the lineage, each tagged with its own `relevant_belief_id`:
+
+```text
+B1 -> REVISED (historical)
+  D42 -> INVALID   (relevant_belief_id = B1, never transferred)
+B18 -> ACTIVE (supersedes B1)
+  D99 -> APPROVED  (relevant_belief_id = B18, reported independently)
+```
+
+Dependencies remain attached to the belief that declared them; they are never moved to a superseding generation, and an invalidated decision is never made actionable merely because a new generation exists. The report is read-only and idempotent.
 
 The MVP deliberately avoids LLM-inferred dependency graphs.
 

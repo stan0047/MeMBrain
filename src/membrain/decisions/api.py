@@ -8,11 +8,15 @@ import psycopg
 from psycopg import sql
 
 from membrain.db.connection import get_connection
-from membrain.db.consistency import get_decision as get_decision_from_consistency
+from membrain.db.consistency import (
+    get_belief as get_belief_from_consistency,
+    get_decision as get_decision_from_consistency,
+)
 from membrain.decisions._models import (
     Decision,
     Dependency,
     BlastRadiusResult,
+    BlastRadiusReport,
     BeliefGeneration,
 )
 
@@ -200,7 +204,6 @@ def create_dependency(belief_id: UUID, decision_id: UUID, dependency_type: str =
     creating the dependency.
     """
     # Validate belief exists
-    from membrain.db.consistency import get_belief as get_belief_from_consistency
     belief = get_belief_from_consistency(belief_id)
     if belief is None:
         raise ValueError(f"Belief not found: {belief_id}")
@@ -280,53 +283,93 @@ def get_dependent_decisions(belief_id: UUID) -> List[Decision]:
         conn.close()
 
 
-def get_belief_blast_radius(belief_id: UUID) -> List[BlastRadiusResult]:
-    """Counterfactual blast radius query (read-only).
+def _blast_radius_for_belief(conn, belief_id: UUID) -> List[BlastRadiusResult]:
+    """Read-only dependents for a single belief (shared query core)."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            SELECT
+                d.id,
+                d.description,
+                d.status,
+                dep.belief_id
+            FROM dependencies dep
+            JOIN decisions d ON d.id = dep.decision_id
+            WHERE dep.belief_id = %s
+        """, (str(belief_id),))
+        rows = cur.fetchall()
 
-    Answers: "If belief B were invalidated, which decisions would be affected?"
-    Does NOT actually invalidate any decisions.
+        results = []
+        for row in rows:
+            decision_id = _to_uuid(row[0])
+            decision_status = row[2]
+            belief_id_from_db = _to_uuid(row[3])
+
+            is_operationally_affected = decision_status == "approved"
+            is_historically_affected = decision_status in ("approved", "proposed", "invalid")
+            is_executed = decision_status == "executed"
+
+            results.append(
+                BlastRadiusResult(
+                    decision_id=decision_id,
+                    decision_statement=row[1],
+                    decision_state=decision_status,
+                    dependency_relationship=f"depends_on belief {belief_id_from_db}",
+                    relevant_belief_id=belief_id_from_db,
+                    is_operationally_affected=is_operationally_affected,
+                    is_historically_affected=is_historically_affected,
+                    is_executed=is_executed,
+                )
+            )
+
+        return results
+
+
+def get_belief_blast_radius(belief_id: UUID) -> BlastRadiusReport:
+    """Lifecycle-aware counterfactual blast radius query (read-only).
+
+    Answers: "If belief B1 changed, which decisions across B1's full
+    supersession lineage would be affected?"
+
+    The report exposes B1's complete supersession lineage via
+    get_superseding_generations (all generations B2, B3, ... deterministically
+    ordered by created_at — never a single canonical generation) together with
+    the decisions affected across the lineage. Each decision carries its own
+    relevant_belief_id:
+
+    - B1's dependents remain tagged with B1 (dependencies are never
+      transferred to B2/B3).
+    - A superseding generation's own dependents are reported independently,
+      tagged with that generation.
+
+    This is strictly read-only. It never invalidates decisions, never executes
+    actions, and never mutates canonical state.
+
+    Existing status semantics are preserved:
+      approved  -> operationally affected
+      proposed  -> logically affected
+      invalid   -> historically affected
+      executed  -> historical
     """
+    belief = get_belief_from_consistency(belief_id)
+    belief_status = belief["status"] if belief is not None else None
+
+    superseding_generations = get_superseding_generations(belief_id)
+
     conn = get_connection()
     try:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT
-                    d.id,
-                    d.description,
-                    d.status,
-                    dep.belief_id
-                FROM dependencies dep
-                JOIN decisions d ON d.id = dep.decision_id
-                WHERE dep.belief_id = %s
-            """, (str(belief_id),))
-            rows = cur.fetchall()
-
-            results = []
-            for row in rows:
-                decision_id = _to_uuid(row[0])
-                decision_status = row[2]
-                belief_id_from_db = _to_uuid(row[3])
-
-                is_operationally_affected = decision_status == "approved"
-                is_historically_affected = decision_status in ("approved", "proposed", "invalid")
-                is_executed = decision_status == "executed"
-
-                results.append(
-                    BlastRadiusResult(
-                        decision_id=decision_id,
-                        decision_statement=row[1],
-                        decision_state=decision_status,
-                        dependency_relationship=f"depends_on belief {belief_id_from_db}",
-                        relevant_belief_id=belief_id_from_db,
-                        is_operationally_affected=is_operationally_affected,
-                        is_historically_affected=is_historically_affected,
-                        is_executed=is_executed,
-                    )
-                )
-
-            return results
+        dependents = _blast_radius_for_belief(conn, belief_id)
+        # Report each superseding generation's own dependents independently.
+        for generation in superseding_generations:
+            dependents.extend(_blast_radius_for_belief(conn, generation.belief_id))
     finally:
         conn.close()
+
+    return BlastRadiusReport(
+        belief_id=belief_id,
+        belief_status=belief_status,
+        superseding_generations=superseding_generations,
+        dependents=dependents,
+    )
 
 
 def get_superseding_generations(belief_id: UUID) -> List[BeliefGeneration]:
@@ -359,7 +402,7 @@ def get_superseding_generations(belief_id: UUID) -> List[BeliefGeneration]:
                 SELECT id, statement, confidence, status, supersedes_belief_id, created_at
                 FROM beliefs
                 WHERE supersedes_belief_id = %s
-                ORDER BY created_at ASC
+                ORDER BY created_at ASC, id ASC
             """, (str(belief_id),))
             rows = cur.fetchall()
             return [

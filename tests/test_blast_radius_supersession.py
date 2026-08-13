@@ -185,13 +185,21 @@ def test_belief_generation_model():
 
 
 def test_blast_radius_parameterized_sql():
-    """Existing blast radius SQL remains parameterized (regression guard)."""
+    """Blast radius SQL remains parameterized (regression guard).
+
+    The parameterized query lives in the shared query core
+    (_blast_radius_for_belief); the public report builder composes that core.
+    """
     import inspect
     import membrain.decisions.api as decisions_api
 
-    source = inspect.getsource(decisions_api.get_belief_blast_radius)
-    assert "%s" in source
-    assert ".format(" not in source
+    core_source = inspect.getsource(decisions_api._blast_radius_for_belief)
+    assert "%s" in core_source
+    assert ".format(" not in core_source
+
+    report_source = inspect.getsource(decisions_api.get_belief_blast_radius)
+    # Report builder must not inline dynamic SQL or string-concatenate params
+    assert ".format(" not in report_source
 
 
 # ---------------------------------------------------------------------------
@@ -212,9 +220,9 @@ def test_blast_radius_active_and_after_revision(migrated_db):
 
         # Active belief: approved decision is operationally affected
         blast = get_belief_blast_radius(b1_id)
-        assert len(blast) == 1
-        assert blast[0].decision_state == "approved"
-        assert blast[0].is_operationally_affected is True
+        assert len(blast.dependents) == 1
+        assert blast.dependents[0].decision_state == "approved"
+        assert blast.dependents[0].is_operationally_affected is True
 
         # Revise B1 via the consistency kernel
         _revise(conn, b1_id, "Latency began before Deploy 742 was deployed")
@@ -223,10 +231,10 @@ def test_blast_radius_active_and_after_revision(migrated_db):
 
         # Historical blast radius retains the dependent, now invalid
         blast = get_belief_blast_radius(b1_id)
-        assert len(blast) == 1
-        assert blast[0].decision_state == "invalid"
-        assert blast[0].is_operationally_affected is False
-        assert blast[0].is_historically_affected is True
+        assert len(blast.dependents) == 1
+        assert blast.dependents[0].decision_state == "invalid"
+        assert blast.dependents[0].is_operationally_affected is False
+        assert blast.dependents[0].is_historically_affected is True
     finally:
         conn.close()
 
@@ -286,9 +294,9 @@ def test_active_generation_has_no_inherited_dependents(migrated_db):
         b2_id = result.belief_id
 
         # B1 retains its historical dependents
-        assert len(get_belief_blast_radius(b1_id)) == 1
+        assert len(get_belief_blast_radius(b1_id).dependents) == 1
         # B2 has NO dependents unless explicitly created
-        assert get_belief_blast_radius(b2_id) == []
+        assert get_belief_blast_radius(b2_id).dependents == []
         # The decision still depends on B1, not B2
         deps = get_decision_dependencies(d1_id)
         assert len(deps) == 1
@@ -391,9 +399,9 @@ def test_blast_radius_isolated_from_unrelated(migrated_db):
             _create_dependency(conn, unrelated_b, unrelated_d)
 
         blast = get_belief_blast_radius(b1_id)
-        assert len(blast) == 1
-        assert blast[0].decision_id == d1_id
-        assert unrelated_d not in [r.decision_id for r in blast]
+        assert len(blast.dependents) == 1
+        assert blast.dependents[0].decision_id == d1_id
+        assert unrelated_d not in [r.decision_id for r in blast.dependents]
     finally:
         conn.close()
 
@@ -451,11 +459,11 @@ def test_golden_supersession_invariant(migrated_db):
 
         # 5. Blast radius of B1 still shows D1 (invalid) — historical, not erased
         blast = get_belief_blast_radius(b1_id)
-        assert len(blast) == 1
-        assert blast[0].decision_id == d1_id
-        assert blast[0].decision_state == "invalid"
-        assert blast[0].is_operationally_affected is False
-        assert blast[0].is_historically_affected is True
+        assert len(blast.dependents) == 1
+        assert blast.dependents[0].decision_id == d1_id
+        assert blast.dependents[0].decision_state == "invalid"
+        assert blast.dependents[0].is_operationally_affected is False
+        assert blast.dependents[0].is_historically_affected is True
 
         # 6. A1 remains non-executable
         with pytest.raises(DecisionNotApprovedError):
@@ -464,7 +472,7 @@ def test_golden_supersession_invariant(migrated_db):
         assert get_action(a1_id).executed_at is None
 
         # 7. B2 does NOT inherit B1's dependency
-        assert get_belief_blast_radius(b2_id) == []
+        assert get_belief_blast_radius(b2_id).dependents == []
 
         # 8. B2 operationally retrievable; B1 excluded
         retriever = BeliefRetriever(embedding_provider=_distinctive_embedding_provider())
@@ -486,5 +494,12 @@ def test_golden_supersession_invariant(migrated_db):
         assert len(gens) == 1
         assert gens[0].belief_id == b2_id
         assert gens[0].status == "active"
+
+        # 11. Lifecycle-aware report exposes the lineage and the untouched B1 dependents
+        report = get_belief_blast_radius(b1_id)
+        assert report.belief_status == "revised"
+        assert [g.belief_id for g in report.superseding_generations] == [b2_id]
+        assert len(report.dependents) == 1
+        assert report.dependents[0].relevant_belief_id == b1_id
     finally:
         conn.close()
