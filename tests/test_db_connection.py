@@ -3,22 +3,20 @@ import pytest
 from membrain.db.connection import get_connection, health_check
 
 
-def test_get_connection_requires_database_url():
+def test_get_connection_requires_database_url(monkeypatch):
     """Test that get_connection raises RuntimeError when DATABASE_URL is not set."""
-    # Ensure DATABASE_URL is not set
-    if "DATABASE_URL" in os.environ:
-        del os.environ["DATABASE_URL"]
-    
+    # Ensure DATABASE_URL is not set; monkeypatch restores it afterwards
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
     with pytest.raises(RuntimeError, match="DATABASE_URL environment variable is not set"):
         get_connection()
 
 
-def test_health_check_requires_database_url():
+def test_health_check_requires_database_url(monkeypatch):
     """Test that health_check raises RuntimeError when DATABASE_URL is not set and no connection provided."""
-    # Ensure DATABASE_URL is not set
-    if "DATABASE_URL" in os.environ:
-        del os.environ["DATABASE_URL"]
-    
+    # Ensure DATABASE_URL is not set; monkeypatch restores it afterwards
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
     with pytest.raises(RuntimeError, match="DATABASE_URL environment variable is not set"):
         health_check()
 

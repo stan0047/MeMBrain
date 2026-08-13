@@ -17,7 +17,7 @@ def _create_test_belief(conn, statement="Test belief", confidence=0.85, status="
             INSERT INTO beliefs (statement, confidence, status, embedding)
             VALUES (%s, %s, %s, %s::vector)
             RETURNING id
-        """, (statement, confidence, status, "[" + ",".join(["0.0"] * 1024) + "]"))
+        """, (statement, confidence, status, "[" + ",".join(["0.1"] * 1024) + "]"))
         return cur.fetchone()[0]
 
 
