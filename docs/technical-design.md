@@ -606,3 +606,72 @@ We will **not** claim that CockroachDB is the only database capable of transacti
 ## 23. Final Thesis
 
 > **memBrain maintains a shared, evolving world model for autonomous agents—where beliefs have evidence, decisions have dependencies, and concurrent agents cannot silently disagree about reality or execute actions whose epistemic prerequisites are no longer valid.**
+
+## 24. Application Layer: Agentic Incident Response
+
+The `membrain.agent` package is the first application layer built on top of the
+memory primitives. It composes the existing components into one coherent
+agent-facing operation, `analyze_incident(...)`, and performs **no direct SQL
+mutation**: all state changes flow through the existing consistency kernels.
+
+### 24.1 Workflow
+
+```text
+Evidence
+  -> Validation
+  -> Semantic retrieval          (create_belief_retriever, active-only)
+  -> Candidate beliefs
+  -> Evidence reasoning          (create_reasoning_client, GLM 4.7)
+  -> Existing processing kernel  (process_evidence -> revise_belief)  OR
+     establishment kernel        (establish_belief_generation)
+  -> Decision impact             (get_belief_blast_radius)
+  -> Action safety               (execute_action guard, blocked reporting)
+  -> Structured incident result  (IncidentAnalysis)
+```
+
+### 24.2 Contradiction path
+
+On a confirmed contradiction, the workflow reuses the existing
+`process_evidence()` processing kernel. It injects the already-produced
+`EvidenceAnalysisResult` (single retrieval/reasoning pass) so the kernel's
+deterministic contradiction selection and revision-input construction are
+reused verbatim — no second revision mechanism is introduced. `revise_belief()`
+atomically revises the belief and invalidates dependent `approved` decisions.
+
+### 24.3 Supersession path
+
+Supporting evidence targeting a revised belief uses
+`establish_belief_generation()` (§8). The caller explicitly references the
+historical belief (`revised_belief_id`). Establishment inserts a new `active`
+generation B2 (`supersedes_belief_id = B1`, confidence `0.85`) and attaches the
+supporting evidence to B2. B1 stays `revised`, invalidated decisions stay
+`invalid`, and B1's dependencies are never transferred to B2.
+
+### 24.4 Action safety
+
+The analysis inspects the blast radius, finds the actions attached to affected
+decisions, and exercises the existing `execute_action()` guard only for actions
+whose decision is not `approved` — so an analysis can never transition an
+action to `executed`. Blocked actions are reported with the guard's reason.
+Stale/invalid decisions therefore remain blocked.
+
+### 24.5 Result model
+
+`IncidentAnalysis` exposes: evidence content, source, `agent_id`, analysis
+timestamp, candidate beliefs considered, evidence assessment, belief lifecycle
+changes, affected decisions, action safety outcomes, the lifecycle-aware
+blast-radius report, and a high-level `outcome`/status. No raw database tuples
+are exposed.
+
+### 24.6 Error model
+
+Failures are typed and never silently converted into "no relevant beliefs":
+
+- invalid input → `IncidentValidationError`
+- retrieval unavailable → `IncidentRetrievalError`
+- reasoning unavailable → `IncidentReasoningError`
+- consistency/revision failure → `IncidentConsistencyError`
+- decision lookup failure → `IncidentDecisionLookupError`
+- action safety failure → `IncidentActionSafetyError`
+
+Original domain errors are preserved on the exception (`original_error`).

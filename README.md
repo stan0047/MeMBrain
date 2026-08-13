@@ -273,6 +273,7 @@ The repository currently contains the project concept and technical design. Impl
 | Concurrency test | ✅ |
 | Blast Radius UI | Planned |
 | Agent reincarnation demo | Planned |
+| Agentic incident response workflow | ✅ |
 
 ## Repository Structure
 
@@ -597,6 +598,131 @@ elif result.outcome == ProcessingOutcome.NO_CONTRADICTION:
 elif result.outcome == ProcessingOutcome.REVIEW_REQUIRED:
     print(f"Ambiguous contradiction selection: {result.error_message}")
 ```
+
+## Agentic Incident Response
+
+The `membrain.agent` package is the first **application layer** built on top of
+the memory primitives: it turns raw incident evidence into one coherent,
+structured analysis that revises beliefs, invalidates stale decisions, and
+proves the resulting action is blocked — all through the existing consistency
+kernel.
+
+### What an incident is
+
+An incident is an external observation delivered to the agent — for example a
+monitoring alert such as *"Latency began before Deploy 742 was deployed."*
+memBrain treats it as **new evidence** against its persistent world model, not
+as free text to store.
+
+### How evidence enters memBrain
+
+Evidence enters through one small public API:
+
+```python
+from membrain.agent import analyze_incident
+
+result = analyze_incident(
+    evidence_content="Latency began before Deploy 742 was deployed.",
+    source="monitoring-system",
+    agent_id="agent-c",
+)
+
+print(result.outcome)          # IncidentOutcome.BELIEF_REVISED
+print(result.beliefs)          # the belief lifecycle change (B1 -> revised)
+print(result.decisions)        # affected decisions (D1 -> invalid)
+print(result.actions)          # action safety (A1 blocked, why)
+print(result.blast_radius)     # lifecycle-aware blast radius report
+print(result.lifecycle)        # compact lifecycle summary
+```
+
+The API never exposes raw database connections or SQL. It returns a structured
+`IncidentAnalysis` result model.
+
+### How semantic memory retrieves beliefs
+
+The workflow calls `create_belief_retriever()` to embed the evidence and run a
+CockroachDB vector-similarity query (`<=>` cosine distance) against
+**active-only** beliefs. Retrieval is candidate discovery — it never determines
+truth and never mutates state.
+
+### How reasoning evaluates evidence
+
+For every retrieved candidate, the GLM 4.7 reasoning client (Bedrock Mantle)
+judges whether the evidence *contradicts*, *supports*, or is *unrelated* to the
+belief. The reasoning verdict is a semantic judgment; the belief state is only
+ever changed by the consistency kernel.
+
+### How contradictions revise beliefs
+
+When a contradiction is confirmed, the workflow reuses the existing
+`process_evidence()` processing kernel (single retrieval/reasoning pass) to
+drive `revise_belief()` — the authoritative revision transaction that records
+the evidence, writes revision history, and updates the belief to
+`revised`/`0.15` in one CockroachDB transaction.
+
+### How revisions invalidate dependent decisions
+
+`revise_belief()` atomically invalidates every `approved` decision that depends
+on the revised belief, inside the same transaction. A stale decision can never
+remain silently actionable.
+
+### How the action guard prevents stale actions
+
+The workflow inspects the affected decisions, finds their actions, and — for
+any action whose decision is no longer `approved` — exercises the existing
+`execute_action()` guard. The guard re-checks canonical database state and
+rejects the transition, leaving the action `pending`. The analysis *reports*
+that the action is blocked and why; it never fakes execution and never
+exercises the guard against an approved decision.
+
+### How supporting evidence creates a new belief generation
+
+A revised belief is **never resurrected**. Supporting evidence targeting a
+revised belief goes through the establishment/supersession path: the caller
+references the historical belief (`revised_belief_id=...`) and the workflow
+calls `establish_belief_generation()`, which inserts a new `active` belief
+(B2, confidence `0.85`) with `supersedes_belief_id = B1`. B1 stays `revised`,
+old decisions stay `invalid`, and B1's dependencies are never transferred to
+B2.
+
+### How blast radius explains the impact
+
+The result embeds the read-only, lifecycle-aware `get_belief_blast_radius()`
+report: the queried belief's full supersession lineage plus every affected
+decision, each tagged with the belief it actually depends on. It is safe to
+call repeatedly and never mutates state.
+
+### Concise example
+
+```python
+from membrain.agent import analyze_incident
+
+# B1 active, D1 approved ("Rollback Deploy 742" depends on B1), A1 pending
+result = analyze_incident(
+    evidence_content="Latency began before Deploy 742 was deployed.",
+    source="monitoring-system",
+)
+
+# outcome          -> IncidentOutcome.BELIEF_REVISED
+# result.beliefs[0].new_status  -> "revised"
+# result.decisions[0].status    -> "invalid"
+# result.actions[0].can_execute -> False (guard exercised, execution rejected)
+
+# Supporting evidence re-establishes the claim as a new generation:
+establish = analyze_incident(
+    evidence_content="Post-incident review confirms correlation with Deploy 742.",
+    source="post-incident-review",
+    revised_belief_id=result.lifecycle.affected_belief_id,
+)
+# outcome -> IncidentOutcome.NEW_GENERATION_ESTABLISHED
+# establish.lifecycle.new_generation_belief_id supersedes the revised belief
+```
+
+Failure semantics are explicit: invalid input, retrieval unavailability,
+reasoning unavailability, consistency/revision failure, decision lookup
+failure, and action-safety failure raise distinct typed
+`IncidentError` subclasses. Infrastructure failures are **never** silently
+converted into "no relevant beliefs."
 
 ## Action Execution Guard
 
