@@ -13,6 +13,7 @@ from membrain.decisions._models import (
     Decision,
     Dependency,
     BlastRadiusResult,
+    BeliefGeneration,
 )
 
 
@@ -324,5 +325,53 @@ def get_belief_blast_radius(belief_id: UUID) -> List[BlastRadiusResult]:
                 )
 
             return results
+    finally:
+        conn.close()
+
+
+def get_superseding_generations(belief_id: UUID) -> List[BeliefGeneration]:
+    """Return all belief generations that supersede the given belief (read-only).
+
+    Answers the belief-generation graph question:
+        "What new generation(s) replaced belief B1?"
+
+    This is the reverse of the stored lineage: it returns every belief whose
+    `supersedes_belief_id` points at the given belief, ordered chronologically.
+    A historical belief can have multiple superseding generations (Task 8B
+    model); the entries with `status == 'active'` are the operationally current
+    carriers of the claim.
+
+    This is strictly read-only. It never transfers, mutates, or reinterprets
+    B1's decision dependencies — the historical blast radius (see
+    get_belief_blast_radius) remains attached to B1.
+
+    Args:
+        belief_id: The historical belief to look up superseders for.
+
+    Returns:
+        List of BeliefGeneration, ordered by created_at (oldest first).
+        Empty list if the belief has not been superseded.
+    """
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT id, statement, confidence, status, supersedes_belief_id, created_at
+                FROM beliefs
+                WHERE supersedes_belief_id = %s
+                ORDER BY created_at ASC
+            """, (str(belief_id),))
+            rows = cur.fetchall()
+            return [
+                BeliefGeneration(
+                    belief_id=_to_uuid(row[0]),
+                    statement=row[1],
+                    confidence=float(row[2]),
+                    status=row[3],
+                    supersedes_belief_id=_to_uuid(row[4]),
+                    created_at=str(row[5]) if row[5] else str(datetime.now()),
+                )
+                for row in rows
+            ]
     finally:
         conn.close()

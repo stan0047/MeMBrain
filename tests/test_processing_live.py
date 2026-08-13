@@ -245,7 +245,7 @@ def test_revised_belief_excluded_from_normal_retrieval_live(migrated_db):
     conn = get_connection()
     try:
         # Create active belief and revised belief in CockroachDB with distinct embedding
-        embedding_vector = [0.9] * EXPECTED_EMBEDDING_DIMENSION
+        embedding_vector = [0.9 if i % 2 == 0 else -0.9 for i in range(EXPECTED_EMBEDDING_DIMENSION)]
         vec_str = "[" + ",".join([str(v) for v in embedding_vector]) + "]"
 
         with conn:

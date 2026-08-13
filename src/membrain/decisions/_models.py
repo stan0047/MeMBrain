@@ -32,3 +32,22 @@ class BlastRadiusResult:
     is_operationally_affected: bool
     is_historically_affected: bool
     is_executed: bool
+
+
+@dataclass
+class BeliefGeneration:
+    """A belief generation that supersedes a historical belief.
+
+    Represents the reverse of the stored lineage relationship:
+    a row where beliefs.supersedes_belief_id = <historical belief id>.
+
+    A historical belief may have multiple superseding generations
+    (technical design §8 / Task 8B). The active generations among these
+    are the operationally current carriers of the claim.
+    """
+    belief_id: UUID
+    statement: str
+    confidence: float
+    status: str
+    supersedes_belief_id: UUID
+    created_at: str = ""

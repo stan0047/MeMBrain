@@ -107,6 +107,24 @@ def _mock_embedding_provider(value=0.7):
     return provider
 
 
+def _distinctive_embedding_provider():
+    """Create a mock provider with an alternating-sign vector (orthogonal to all constants).
+
+    Constant mock vectors are parallel, so accumulated active test beliefs all score
+    similarity 1.0 and retrieval ordering is nondeterministic. The golden test uses
+    an alternating-sign vector so B2 deterministically ranks first.
+    """
+    vector = [0.7 if i % 2 == 0 else -0.7 for i in range(EXPECTED_EMBEDDING_DIMENSION)]
+    provider = Mock(spec=EmbeddingProvider)
+    provider.embed.return_value = EmbeddingResult(
+        vector=vector,
+        dimension=EXPECTED_EMBEDDING_DIMENSION,
+        model_id="mock-titan",
+        provider="mock",
+    )
+    return provider
+
+
 def _revise(conn, belief_id, evidence="Contradictory evidence", agent="agent-c"):
     """Revise an active belief through the consistency kernel."""
     input_data = RevisionInput(
@@ -518,7 +536,7 @@ def test_golden_end_to_end_generation_invariant(migrated_db):
                 evidence_agent_id="agent-e",
                 agent_id="agent-e",
             ),
-            embedding_provider=_mock_embedding_provider(0.7),
+            embedding_provider=_distinctive_embedding_provider(),
         )
         b2_id = result.belief_id
 
@@ -538,7 +556,7 @@ def test_golden_end_to_end_generation_invariant(migrated_db):
         assert get_action(a1_id).executed_at is None
 
         # 6. Operational retrieval returns B2 but not B1
-        retriever = BeliefRetriever(embedding_provider=_mock_embedding_provider(0.7))
+        retriever = BeliefRetriever(embedding_provider=_distinctive_embedding_provider())
         candidates = retriever.retrieve_similar_beliefs(
             "Deploy 742 contributed to the outage", limit=50, similarity_threshold=-1.0
         )

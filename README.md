@@ -119,6 +119,7 @@ The `membrain.decisions` package provides domain-level operations:
 - `create_dependency()` — validates both belief and decision exist; prevents duplicates via composite PK
 - `get_decision_dependencies()` / `get_dependent_decisions()`
 - `get_belief_blast_radius()` — read-only counterfactual query
+- `get_superseding_generations()` — read-only belief-generation lineage query
 
 ### Approval Invariant
 
@@ -138,6 +139,15 @@ The blast-radius API (`get_belief_blast_radius`) distinguishes:
 - `executed` decisions — historical; not undoable (`is_executed = True`)
 
 The operation is safe to run repeatedly and uses only parameterized SQL against existing indexes (`idx_dependencies_belief_id`, `idx_decisions_status`).
+
+### Two graphs stay distinct
+
+Revisions and supersession form a **belief-generation graph** (`beliefs.supersedes_belief_id`), which is separate from the **decision blast radius** graph (`dependencies`).
+
+- `get_belief_blast_radius(B1)` answers *"what decisions depend on B1?"* — the historical blast radius stays attached to B1, even after B1 is revised.
+- `get_superseding_generations(B1)` answers *"what new generation(s) replaced B1?"* — every belief whose `supersedes_belief_id` points at B1, ordered chronologically.
+
+Supersession changes which generation currently carries a claim; it never transfers, mutates, or reinterprets B1's decision dependencies. Both queries are strictly read-only (parameterized `SELECT` only, no DML).
 
 ## Why CockroachDB?
 

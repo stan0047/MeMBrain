@@ -246,10 +246,20 @@ Operational reads and vector candidates only consider `active` beliefs (§5, §1
 
 No in-scope operation may transition `revised -> active`. `revise_belief` and the approval path must reject such transitions; a future guard should enforce this at the schema level.
 
-### 8.8 Future schema and API (documented, not yet implemented)
+### 8.8 Implemented schema and API
 
 - `beliefs.supersedes_belief_id UUID REFERENCES beliefs(id)` (nullable) — the prior generation this belief replaces.
-- `establish_belief_generation(statement, evidence, source, agent_id)` — the new-generation write path.
+- `establish_belief_generation(statement, evidence, source, agent_id)` — the new-generation write path (consistency kernel).
+
+### 8.9 Generation query (read-only)
+
+`get_superseding_generations(B1)` in `membrain.decisions` answers the belief-generation-graph question *"what new generation(s) replaced B1?"*:
+
+- It returns every belief whose `supersedes_belief_id = B1`, ordered by `created_at`.
+- It is strictly read-only: parameterized `SELECT` only, never DML, never mutates canonical state.
+- A historical belief may have multiple superseding generations; `status = 'active'` entries among them are the operationally current carriers of the claim.
+
+Supersession changes the **current generation** graph, not the **decision blast radius** graph. `get_superseding_generations(B1)` never transfers, mutates, or reinterprets B1's decision dependencies; the historical blast radius (see §14 / `get_belief_blast_radius`) remains attached to B1. Dependencies are never copied onto the new generation.
 
 ## 9. Authoritative Revision Transaction
 
@@ -409,6 +419,8 @@ D42 -> INVALID
 ```
 
 The dependency remains as historical provenance.
+
+The generation graph is separate: when B17 is superseded by B18 (`B18.supersedes_belief_id = B17`), the historical blast radius of B17 stays intact while B18 carries no inherited dependents. `get_superseding_generations(B17)` (§8.9) exposes the replacement generation; `get_belief_blast_radius(B17)` (§14) exposes the untouched historical dependents.
 
 The MVP deliberately avoids LLM-inferred dependency graphs.
 
