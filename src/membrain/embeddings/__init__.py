@@ -21,6 +21,7 @@ from membrain.embeddings.providers import (
     EmbeddingValidationError,
     EXPECTED_EMBEDDING_DIMENSION,
     TitanEmbeddingProvider,
+    VoyageEmbeddingProvider,
     BaseEmbeddingProvider,
     create_embedding_provider,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "EmbeddingValidationError",
     "EXPECTED_EMBEDDING_DIMENSION",
     "TitanEmbeddingProvider",
+    "VoyageEmbeddingProvider",
     "BaseEmbeddingProvider",
     "create_embedding_provider",
 ]

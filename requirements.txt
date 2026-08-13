@@ -1,3 +1,4 @@
 psycopg[binary]>=3.1.0
 pytest>=7.0.0
 openai>=1.30.0
+voyageai>=0.5.0

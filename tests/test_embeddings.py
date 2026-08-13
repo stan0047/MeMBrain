@@ -12,6 +12,7 @@ from membrain.embeddings import (
     EmbeddingValidationError,
     EXPECTED_EMBEDDING_DIMENSION,
     TitanEmbeddingProvider,
+    VoyageEmbeddingProvider,
     create_embedding_provider,
     BaseEmbeddingProvider,
 )
@@ -429,6 +430,216 @@ class TestTitanEmbeddingProviderSuccessfulEmbed:
         assert mock_client.invoke_model.call_args[1]["accept"] == "application/json"
 
 
+class TestVoyageEmbeddingProviderConfiguration:
+    """Tests for VoyageEmbeddingProvider configuration and initialization."""
+
+    def test_default_configuration(self):
+        """Test default configuration from environment."""
+        with patch.dict(os.environ, {
+            "VOYAGE_EMBEDDING_MODEL_ID": "voyage-3-large",
+            "VOYAGE_API_KEY": "test-key",
+        }):
+            provider = VoyageEmbeddingProvider()
+            assert provider.model_id == "voyage-3-large"
+            assert provider._api_key == "test-key"
+
+    def test_default_model_id(self):
+        """Test the default model id when env vars are unset."""
+        with patch.dict(os.environ, {}, clear=True):
+            provider = VoyageEmbeddingProvider()
+            assert provider.model_id == VoyageEmbeddingProvider.DEFAULT_MODEL_ID
+
+    def test_explicit_configuration_overrides_env(self):
+        """Test that explicit parameters override environment variables."""
+        with patch.dict(os.environ, {
+            "VOYAGE_EMBEDDING_MODEL_ID": "env-model",
+            "VOYAGE_API_KEY": "env-key",
+        }):
+            provider = VoyageEmbeddingProvider(
+                model_id="explicit-model",
+                api_key="explicit-key",
+            )
+            assert provider.model_id == "explicit-model"
+            assert provider._api_key == "explicit-key"
+
+    def test_missing_voyageai_raises_configuration_error(self):
+        """Test that missing voyageai raises ConfigurationError on client access."""
+        with patch.dict("sys.modules", {"voyageai": None}):
+            provider = VoyageEmbeddingProvider()
+            with pytest.raises(EmbeddingProviderConfigurationError, match="voyageai is not installed"):
+                provider._get_client()
+
+    def test_invalid_expected_dimension_raises(self):
+        """Test that non-positive expected_dimension raises ConfigurationError."""
+        with pytest.raises(EmbeddingProviderConfigurationError, match="expected_dimension must be positive"):
+            VoyageEmbeddingProvider(expected_dimension=0)
+
+
+class TestVoyageEmbeddingProviderValidation:
+    """Tests for input/output validation in VoyageEmbeddingProvider."""
+
+    def _create_provider_with_mock_client(self):
+        """Create a provider with a mocked voyageai client."""
+        with patch.dict(os.environ, {"VOYAGE_API_KEY": "test-key"}):
+            with patch("voyageai.Client") as mock_client_factory:
+                mock_client = Mock()
+                mock_client_factory.return_value = mock_client
+                provider = VoyageEmbeddingProvider()
+                _ = provider._get_client()
+                return provider, mock_client
+
+    def test_empty_text_raises_validation_error(self):
+        """Test that empty input text raises EmbeddingValidationError."""
+        provider = VoyageEmbeddingProvider()
+        with pytest.raises(EmbeddingValidationError, match="Input text cannot be empty"):
+            provider.embed("")
+
+    def test_whitespace_only_text_raises_validation_error(self):
+        """Test that whitespace-only input raises EmbeddingValidationError."""
+        provider = VoyageEmbeddingProvider()
+        with pytest.raises(EmbeddingValidationError, match="Input text cannot be empty"):
+            provider.embed("   ")
+
+    def test_empty_embeddings_raises_validation_error(self):
+        """Test that empty response from provider raises EmbeddingValidationError."""
+        provider, mock_client = self._create_provider_with_mock_client()
+
+        mock_response = MagicMock()
+        mock_response.embeddings = []
+
+        mock_client.embed.return_value = mock_response
+
+        with pytest.raises(EmbeddingValidationError, match="Voyage AI returned no embeddings"):
+            provider.embed("test text")
+
+    def test_wrong_dimension_vector_raises_validation_error(self):
+        """Test that wrong dimension vector raises EmbeddingValidationError."""
+        provider, mock_client = self._create_provider_with_mock_client()
+
+        mock_response = MagicMock()
+        mock_response.embeddings = [[0.1] * 512]
+
+        mock_client.embed.return_value = mock_response
+
+        with pytest.raises(EmbeddingValidationError, match="Invalid embedding dimension: expected 1024, got 512"):
+            provider.embed("test text")
+
+
+class TestVoyageEmbeddingProviderErrorHandling:
+    """Tests for error handling in VoyageEmbeddingProvider."""
+
+    def _create_provider_with_mock_client(self):
+        """Create a provider with a mocked voyageai client."""
+        with patch.dict(os.environ, {"VOYAGE_API_KEY": "test-key"}):
+            with patch("voyageai.Client") as mock_client_factory:
+                mock_client = Mock()
+                mock_client_factory.return_value = mock_client
+                provider = VoyageEmbeddingProvider()
+                _ = provider._get_client()
+                return provider, mock_client
+
+    def test_authentication_error(self):
+        """Test handling of AuthenticationError."""
+        import voyageai.error as ve
+
+        provider, mock_client = self._create_provider_with_mock_client()
+
+        mock_client.embed.side_effect = ve.AuthenticationError("invalid key")
+
+        with pytest.raises(EmbeddingProviderUnavailableError, match="authentication failed"):
+            provider.embed("test text")
+
+    def test_rate_limit_error(self):
+        """Test handling of RateLimitError."""
+        import voyageai.error as ve
+
+        provider, mock_client = self._create_provider_with_mock_client()
+
+        mock_client.embed.side_effect = ve.RateLimitError("rate limited")
+
+        with pytest.raises(EmbeddingProviderUnavailableError, match="service unavailable"):
+            provider.embed("test text")
+
+    def test_service_unavailable_error(self):
+        """Test handling of ServiceUnavailableError."""
+        import voyageai.error as ve
+
+        provider, mock_client = self._create_provider_with_mock_client()
+
+        mock_client.embed.side_effect = ve.ServiceUnavailableError("server down")
+
+        with pytest.raises(EmbeddingProviderUnavailableError, match="service unavailable"):
+            provider.embed("test text")
+
+    def test_generic_voyage_error(self):
+        """Test handling of a generic VoyageError."""
+        import voyageai.error as ve
+
+        provider, mock_client = self._create_provider_with_mock_client()
+
+        mock_client.embed.side_effect = ve.VoyageError("something went wrong")
+
+        with pytest.raises(EmbeddingProviderUnavailableError, match="request failed"):
+            provider.embed("test text")
+
+    def test_unexpected_error(self):
+        """Test handling of an unexpected non-Voyage error."""
+        provider, mock_client = self._create_provider_with_mock_client()
+
+        mock_client.embed.side_effect = RuntimeError("boom")
+
+        with pytest.raises(EmbeddingProviderUnavailableError, match="Unexpected error invoking Voyage AI"):
+            provider.embed("test text")
+
+
+class TestVoyageEmbeddingProviderSuccessfulEmbed:
+    """Tests for successful embedding generation."""
+
+    def _create_provider_with_mock_client(self):
+        """Create a provider with a mocked voyageai client."""
+        with patch.dict(os.environ, {"VOYAGE_API_KEY": "test-key"}):
+            with patch("voyageai.Client") as mock_client_factory:
+                mock_client = Mock()
+                mock_client_factory.return_value = mock_client
+                provider = VoyageEmbeddingProvider()
+                _ = provider._get_client()
+                return provider, mock_client
+
+    def test_successful_embed_returns_valid_result(self):
+        """Test that successful embedding returns valid EmbeddingResult."""
+        provider, mock_client = self._create_provider_with_mock_client()
+
+        test_vector = [0.1] * EXPECTED_EMBEDDING_DIMENSION
+        mock_response = MagicMock()
+        mock_response.embeddings = [test_vector]
+        mock_client.embed.return_value = mock_response
+
+        result = provider.embed("Deploy 742 caused the outage.")
+
+        assert isinstance(result, EmbeddingResult)
+        assert result.dimension == EXPECTED_EMBEDDING_DIMENSION
+        assert result.model_id == VoyageEmbeddingProvider.DEFAULT_MODEL_ID
+        assert result.provider == "voyage"
+        assert len(result.vector) == EXPECTED_EMBEDDING_DIMENSION
+        assert result.vector[:3] == [0.1, 0.1, 0.1]
+
+    def test_request_format(self):
+        """Test that the request uses the expected Voyage AI format."""
+        provider, mock_client = self._create_provider_with_mock_client()
+
+        mock_response = MagicMock()
+        mock_response.embeddings = [[0.1] * EXPECTED_EMBEDDING_DIMENSION]
+        mock_client.embed.return_value = mock_response
+
+        provider.embed("test text")
+
+        mock_client.embed.assert_called_once_with(
+            ["test text"],
+            model=provider.model_id,
+            truncation=True,
+        )
+
+
 class TestCreateEmbeddingProviderFactory:
     """Tests for the create_embedding_provider factory function."""
 
@@ -475,6 +686,21 @@ class TestCreateEmbeddingProviderFactory:
                 assert isinstance(provider, TitanEmbeddingProvider)
                 provider = create_embedding_provider(provider="Bedrock")
                 assert isinstance(provider, TitanEmbeddingProvider)
+
+    def test_explicit_voyage_provider(self):
+        """Test explicit 'voyage' provider."""
+        with patch.dict(os.environ, {}, clear=True):
+            with patch("voyageai.Client"):
+                provider = create_embedding_provider(provider="voyage")
+                assert isinstance(provider, VoyageEmbeddingProvider)
+                assert provider.provider_name == "voyage"
+
+    def test_env_var_voyage_provider(self):
+        """Test voyage provider from environment variable."""
+        with patch.dict(os.environ, {"EMBEDDING_PROVIDER": "voyage"}, clear=True):
+            with patch("voyageai.Client"):
+                provider = create_embedding_provider()
+                assert isinstance(provider, VoyageEmbeddingProvider)
 
 
 class TestEmbeddingProviderProtocol:

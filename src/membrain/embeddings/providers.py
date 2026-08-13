@@ -329,6 +329,103 @@ class TitanEmbeddingProvider(BaseEmbeddingProvider):
             ) from e
 
 
+class VoyageEmbeddingProvider(BaseEmbeddingProvider):
+    """Voyage AI embedding provider.
+
+    Uses the voyageai SDK to generate embeddings from Voyage AI's hosted
+    embedding models (e.g., voyage-4-lite). Requires a VOYAGE_API_KEY environment
+    variable (or an explicitly passed api_key).
+
+    Configuration via environment variables:
+    - VOYAGE_API_KEY: Voyage AI API key
+    - VOYAGE_EMBEDDING_MODEL_ID: Model ID (default: voyage-4-lite)
+
+    The default model voyage-4-lite produces 1024-dimensional embeddings matching
+    the CockroachDB VECTOR(1024) schema.
+    """
+
+    DEFAULT_MODEL_ID = "voyage-4-lite"
+    DEFAULT_API_KEY_ENV = "VOYAGE_API_KEY"
+
+    def __init__(
+        self,
+        model_id: Optional[str] = None,
+        api_key: Optional[str] = None,
+        max_retries: int = 2,
+        expected_dimension: int = EXPECTED_EMBEDDING_DIMENSION,
+    ) -> None:
+        self._model_id = model_id or os.getenv("VOYAGE_EMBEDDING_MODEL_ID", self.DEFAULT_MODEL_ID)
+        self._api_key = api_key or os.getenv(self.DEFAULT_API_KEY_ENV)
+        self._max_retries = max_retries
+        self._expected_dimension = expected_dimension
+
+        super().__init__(self._model_id, "voyage", self._expected_dimension)
+
+        # Lazy initialization of voyageai client
+        self._client = None
+
+    def _get_client(self):
+        """Lazy initialization of the Voyage AI client."""
+        if self._client is None:
+            try:
+                import voyageai
+            except ImportError:
+                raise EmbeddingProviderConfigurationError(
+                    "voyageai is not installed. Install with: pip install voyageai"
+                )
+            self._client = voyageai.Client(
+                api_key=self._api_key,
+                max_retries=self._max_retries,
+            )
+        return self._client
+
+    def _embed_impl(self, text: str) -> List[float]:
+        """Invoke Voyage AI to generate an embedding."""
+        from voyageai.error import (
+            APIConnectionError,
+            APIError,
+            AuthenticationError,
+            RateLimitError,
+            ServiceUnavailableError,
+            Timeout,
+            VoyageError,
+        )
+
+        client = self._get_client()
+
+        try:
+            response = client.embed(
+                [text],
+                model=self._model_id,
+                truncation=True,
+            )
+        except AuthenticationError as e:
+            raise EmbeddingProviderUnavailableError(
+                f"Voyage AI authentication failed. Check {self.DEFAULT_API_KEY_ENV}. "
+                f"Error: {e}"
+            ) from e
+        except (RateLimitError, ServiceUnavailableError, APIConnectionError, Timeout, APIError) as e:
+            raise EmbeddingProviderUnavailableError(
+                f"Voyage AI embedding service unavailable. Model: {self._model_id}. Error: {e}"
+            ) from e
+        except VoyageError as e:
+            raise EmbeddingProviderUnavailableError(
+                f"Voyage AI embedding request failed. Model: {self._model_id}. Error: {e}"
+            ) from e
+        except EmbeddingValidationError:
+            raise
+        except Exception as e:
+            raise EmbeddingProviderUnavailableError(
+                f"Unexpected error invoking Voyage AI: {type(e).__name__}: {e}"
+            ) from e
+
+        embeddings = response.embeddings
+        if not embeddings:
+            raise EmbeddingValidationError("Voyage AI returned no embeddings")
+
+        return embeddings[0]
+
+
 def create_embedding_provider(
     provider: Optional[str] = None,
     model_id: Optional[str] = None,
@@ -337,8 +434,8 @@ def create_embedding_provider(
     """Factory function to create an embedding provider from configuration.
     
     Args:
-        provider: Provider name ("titan" or "bedrock"). Defaults to EMBEDDING_PROVIDER env var or "titan".
-        model_id: Model ID override. Defaults to BEDROCK_EMBEDDING_MODEL_ID env var.
+        provider: Provider name ("titan", "bedrock", or "voyage"). Defaults to EMBEDDING_PROVIDER env var or "titan".
+        model_id: Model ID override. Defaults to provider-specific env var.
         region: AWS region override. Defaults to AWS_REGION env var.
         
     Returns:
@@ -355,6 +452,9 @@ def create_embedding_provider(
             region=region,
         )
     
+    if provider_name == "voyage":
+        return VoyageEmbeddingProvider(model_id=model_id)
+    
     raise EmbeddingProviderConfigurationError(
-        f"Unknown embedding provider: '{provider_name}'. Supported: 'titan', 'bedrock'"
+        f"Unknown embedding provider: '{provider_name}'. Supported: 'titan', 'bedrock', 'voyage'"
     )

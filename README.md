@@ -394,14 +394,19 @@ For this project's AWS account and selected GLM 4.7 configuration, Mantle is the
 
 memBrain uses a provider abstraction for embeddings. The expected embedding dimension is **1024**, matching the CockroachDB `VECTOR(1024)` schema.
 
-- **Planned production provider**: Amazon Titan Text Embeddings V2 (`amazon.titan-embed-text-v2:0`) via Bedrock Runtime
-- **Current status**: Bedrock Runtime is **unavailable** for this AWS account — all `InvokeModel` calls return `ValidationException: Operation not allowed` despite `entitlementAvailability: AVAILABLE` and correct IAM permissions. An AWS Account & Billing support case has been opened.
+- **Production provider**: Voyage AI (`voyage-4-lite`) via the `voyageai` SDK, producing 1024-dimensional embeddings. Select it with `EMBEDDING_PROVIDER=voyage` and a `VOYAGE_API_KEY`.
+- **Alternative provider**: Amazon Titan Text Embeddings V2 (`amazon.titan-embed-text-v2:0`) via Bedrock Runtime. Bedrock Runtime is currently **unavailable** for this AWS account — all `InvokeModel` calls return `ValidationException: Operation not allowed` despite `entitlementAvailability: AVAILABLE` and correct IAM permissions. An AWS Account & Billing support case has been opened.
 - **Mantle**: Does not provide embedding models — the Mantle model catalog contains only chat/completion LLMs.
-- **No fallback**: No fake, random, or external (e.g., OpenRouter) embedding providers are used.
-- **Activation**: Once AWS Runtime access is restored, the Titan provider can be activated without redesigning the rest of the system.
+- **No fake vectors**: No random, OpenRouter, or OpenAI-embedding fallback providers are used.
 
 Configuration via environment variables:
 ```bash
+# Voyage AI (production embedding provider)
+export EMBEDDING_PROVIDER=voyage
+export VOYAGE_API_KEY=pa-...
+export VOYAGE_EMBEDDING_MODEL_ID=voyage-4-lite
+
+# Titan (alternative, Bedrock Runtime currently unavailable)
 export EMBEDDING_PROVIDER=titan
 export BEDROCK_EMBEDDING_MODEL_ID=amazon.titan-embed-text-v2:0
 export AWS_REGION=us-east-1
@@ -412,9 +417,8 @@ Usage:
 from membrain.embeddings import create_embedding_provider
 
 provider = create_embedding_provider()
-# When Runtime is available:
-# result = provider.embed("Deploy 742 caused the outage.")
-# print(f"Dimension: {result.dimension}")  # 1024
+result = provider.embed("Deploy 742 caused the outage.")
+print(f"Dimension: {result.dimension}")  # 1024
 ```
 
 The provider interface (`EmbeddingProvider`) makes it possible for application code to call `provider.embed(text)` without knowing the underlying implementation.
@@ -457,7 +461,7 @@ for candidate in candidates:
 
 ### Current status
 
-> ⚠️ **Live semantic retrieval requires a working embedding provider**. The Titan V2 provider currently raises `EmbeddingProviderUnavailableError` because Bedrock Runtime is blocked at the AWS account level. Unit tests pass with mocked providers. Integration tests against real CockroachDB are skipped when embeddings are unavailable.
+> ⚠️ **Live semantic retrieval requires a working embedding provider**. The Titan V2 provider raises `EmbeddingProviderUnavailableError` because Bedrock Runtime is blocked at the AWS account level. With `EMBEDDING_PROVIDER=voyage` and a valid `VOYAGE_API_KEY`, live retrieval works via Voyage AI. Unit tests pass with mocked providers. Integration tests against real CockroachDB are skipped when embeddings are unavailable.
 
 ## Evidence Contradiction Pipeline
 
