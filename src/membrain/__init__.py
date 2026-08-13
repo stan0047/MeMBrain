@@ -10,6 +10,7 @@ from membrain.db.consistency import (
     get_belief,
     get_decision,
     get_dependencies_for_belief,
+    get_open_reconsiderations_for_belief,
 )
 from membrain.embeddings import (
     EmbeddingProvider,
@@ -53,6 +54,7 @@ __all__ = [
     "get_belief",
     "get_decision",
     "get_dependencies_for_belief",
+    "get_open_reconsiderations_for_belief",
     "EmbeddingProvider",
     "EmbeddingResult",
     "EmbeddingProviderError",

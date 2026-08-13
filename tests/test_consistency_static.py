@@ -136,6 +136,7 @@ def test_revision_result_dataclass():
     assert result.previous_status == "active"
     assert result.new_status == "revised"
     assert len(result.invalidated_decisions) == 1
+    assert result.reconsideration_decisions == []
 
 
 def test_concurrency_error():
@@ -165,6 +166,7 @@ def test_imports_work():
         get_belief,
         get_decision,
         get_dependencies_for_belief,
+        get_open_reconsiderations_for_belief,
     )
     
     # Just verify they're importable
@@ -172,3 +174,4 @@ def test_imports_work():
     assert callable(get_belief)
     assert callable(get_decision)
     assert callable(get_dependencies_for_belief)
+    assert callable(get_open_reconsiderations_for_belief)

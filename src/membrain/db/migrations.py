@@ -11,17 +11,16 @@ MIGRATIONS_DIR = Path(__file__).parent.parent.parent.parent / "migrations"
 
 
 def get_applied_migrations(conn) -> List[str]:
-    """
+    """ 
     Get list of already applied migration versions.
     
     Creates the migration tracking table if it doesn't exist.
     """
     with conn.cursor() as cur:
-        # Create migration tracking table if not exists
         cur.execute("""
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-                version TEXT PRIMARY KEY,
-                applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
         """)
         
@@ -31,9 +30,8 @@ def get_applied_migrations(conn) -> List[str]:
 
 def parse_migration_files() -> List[Tuple[str, str]]:
     """
-    Parse migration files from the migrations directory.
-    
-    Returns list of (version, filepath) tuples sorted by version.
+    Parse migration files from the migration directory.
+    Returns list of (version, filepath) tuples sorted by version. 
     """
     migrations = []
     for filepath in sorted(MIGRATIONS_DIR.glob("*.sql")):
@@ -41,22 +39,20 @@ def parse_migration_files() -> List[Tuple[str, str]]:
         if match:
             version = match.group(1)
             migrations.append((version, str(filepath)))
-    return migrations
+    return migrations 
+
 
 
 def apply_migration(conn, version: str, filepath: str) -> None:
     """
-    Apply a single migration file within a transaction.
+    Apply a single migration file within a transaction 
     """
     with conn.cursor() as cur:
-        # Read the migration SQL
         with open(filepath, 'r') as f:
             sql = f.read()
         
-        # Execute the migration
         cur.execute(sql)
         
-        # Record the migration as applied
         cur.execute(
             "INSERT INTO schema_migrations (version) VALUES (%s)",
             (version,)
@@ -131,7 +127,8 @@ def verify_schema() -> None:
             # Check all expected tables exist
             expected_tables = [
                 'beliefs', 'evidence', 'belief_revisions', 
-                'decisions', 'dependencies', 'actions', 'schema_migrations'
+                'decisions', 'dependencies', 'actions',
+                'decision_reconsiderations', 'schema_migrations'
             ]
             
             for table in expected_tables:
@@ -179,7 +176,7 @@ def verify_schema() -> None:
             fks = cur.fetchall()
             print(f"  ✓ Found {len(fks)} foreign key constraints")
             
-# Verify decision states (check constraint)
+            # Verify decision states (check constraint)
             cur.execute("""
                 SELECT cc.check_clause
                 FROM information_schema.check_constraints cc
