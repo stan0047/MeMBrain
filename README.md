@@ -82,6 +82,17 @@ When B17 is revised, memBrain identifies the downstream state affected by that c
 
 The MVP uses explicit dependencies so the behavior is deterministic and auditable.
 
+## Belief Lifecycle
+
+A belief is either `active` or `revised`, with exactly two transitions:
+
+| Transition | From | To | Trigger |
+|---|---|---|---|
+| Revision | active | revised | Confirmed contradiction (deterministic `0.85 -> 0.15`) |
+| Establishment | revised | active | A new generation supersedes the revised one |
+
+A revised belief is never resurrected. When the underlying claim is re-established, memBrain inserts a **new** active belief that supersedes the old one; the revised belief stays `revised` and both its evidence and the re-affirming evidence remain auditable. Decisions invalidated by the revision stay `invalid` until an explicit approval operation re-binds them to the new active belief.
+
 ## Decision Dependency Graph
 
 memBrain tracks explicit belief-to-decision relationships through a `dependencies` table using a composite primary key `(belief_id, decision_id)`. Each link represents a direct dependency: a proposed or approved decision relies on a canonical belief.
