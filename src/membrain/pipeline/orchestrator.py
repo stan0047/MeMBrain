@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Sequence
 from uuid import UUID
 
 from membrain.retrieval import (
@@ -150,6 +150,7 @@ class EvidenceAnalyzer:
         source: str,
         limit: Optional[int] = None,
         similarity_threshold: Optional[float] = None,
+        statuses: Optional[Sequence[str]] = None,
     ) -> EvidenceAnalysisResult:
         """Analyze evidence against existing beliefs for contradictions.
         
@@ -183,6 +184,7 @@ class EvidenceAnalyzer:
                 query_text=evidence_content,
                 limit=limit,
                 similarity_threshold=similarity_threshold,
+                statuses=statuses,
             )
         except RetrievalValidationError as e:
             raise PipelineValidationError(f"Retrieval validation failed: {e}") from e
@@ -256,6 +258,7 @@ def analyze_evidence(
     source: str,
     limit: Optional[int] = None,
     similarity_threshold: Optional[float] = None,
+    statuses: Optional[Sequence[str]] = None,
     retriever: Optional[BeliefRetriever] = None,
     reasoning_client: Optional[BedrockReasoningClient] = None,
 ) -> EvidenceAnalysisResult:
@@ -286,4 +289,5 @@ def analyze_evidence(
         source=source,
         limit=limit,
         similarity_threshold=similarity_threshold,
+        statuses=statuses,
     )

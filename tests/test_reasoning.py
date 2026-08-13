@@ -22,6 +22,7 @@ class TestContradictionAssessment:
             proposed_confidence=0.15
         )
         assert assessment.contradicts is True
+        assert assessment.relationship == "contradicts"
         assert assessment.reasoning == "Evidence directly negates belief"
         assert assessment.proposed_confidence == 0.15
 
@@ -32,8 +33,28 @@ class TestContradictionAssessment:
             reasoning="Evidence supports belief"
         )
         assert assessment.contradicts is False
+        assert assessment.relationship == "unrelated"
         assert assessment.reasoning == "Evidence supports belief"
         assert assessment.proposed_confidence is None
+
+    def test_valid_support_relationship(self):
+        """Test explicit support relationship."""
+        assessment = ContradictionAssessment(
+            contradicts=False,
+            relationship="supports",
+            reasoning="Evidence supports belief",
+            proposed_confidence=0.90
+        )
+        assert assessment.relationship == "supports"
+
+    def test_invalid_relationship_mismatch(self):
+        """Test contradicts and relationship must agree."""
+        with pytest.raises(ValueError, match="requires relationship"):
+            ContradictionAssessment(
+                contradicts=True,
+                relationship="supports",
+                reasoning="test",
+            )
 
     def test_invalid_confidence_too_high(self):
         """Test that confidence > 1.0 raises ValueError."""
@@ -160,7 +181,7 @@ class TestPromptBuilding:
         lines = prompt.strip().split("\n")
         assert lines[0] == "BELIEF: belief"
         assert lines[2] == "EVIDENCE: evidence"
-        assert "Does the evidence contradict the belief?" in lines[-1]
+        assert "Classify the evidence's relationship" in lines[-1]
 
 
 class TestResponseParsing:
@@ -176,30 +197,51 @@ class TestResponseParsing:
 
     def test_parse_valid_contradiction_response(self, client):
         """Test parsing a valid contradiction response."""
-        response = '{"contradicts": true, "reasoning": "Evidence negates belief", "proposed_confidence": 0.15}'
+        response = '{"relationship": "contradicts", "contradicts": true, "reasoning": "Evidence negates belief", "proposed_confidence": 0.15}'
         result = client._parse_response(response)
         
         assert result.contradicts is True
+        assert result.relationship == "contradicts"
         assert result.reasoning == "Evidence negates belief"
         assert result.proposed_confidence == 0.15
 
     def test_parse_valid_support_response(self, client):
         """Test parsing a valid support response."""
-        response = '{"contradicts": false, "reasoning": "Evidence supports belief", "proposed_confidence": 0.90}'
+        response = '{"relationship": "supports", "contradicts": false, "reasoning": "Evidence supports belief", "proposed_confidence": 0.90}'
         result = client._parse_response(response)
         
         assert result.contradicts is False
+        assert result.relationship == "supports"
         assert result.reasoning == "Evidence supports belief"
         assert result.proposed_confidence == 0.90
 
     def test_parse_valid_no_confidence(self, client):
         """Test parsing response without proposed_confidence."""
-        response = '{"contradicts": true, "reasoning": "Evidence contradicts"}'
+        response = '{"relationship": "contradicts", "contradicts": true, "reasoning": "Evidence contradicts"}'
         result = client._parse_response(response)
         
         assert result.contradicts is True
+        assert result.relationship == "contradicts"
         assert result.reasoning == "Evidence contradicts"
         assert result.proposed_confidence is None
+
+    def test_parse_valid_unrelated_response(self, client):
+        """Test parsing explicit unrelated response."""
+        response = '{"relationship": "unrelated", "contradicts": false, "reasoning": "Evidence is unrelated", "proposed_confidence": null}'
+        result = client._parse_response(response)
+
+        assert result.contradicts is False
+        assert result.relationship == "unrelated"
+        assert result.proposed_confidence is None
+
+    def test_parse_legacy_response_without_relationship(self, client):
+        """Test old JSON shape still parses for compatibility."""
+        response = '{"contradicts": false, "reasoning": "Evidence supports belief", "proposed_confidence": 0.90}'
+        result = client._parse_response(response)
+
+        assert result.contradicts is False
+        assert result.relationship == "supports"
+        assert result.proposed_confidence == 0.90
 
     def test_parse_invalid_json_raises(self, client):
         """Test that invalid JSON raises ValidationError."""
@@ -223,6 +265,18 @@ class TestResponseParsing:
         """Test that non-boolean contradicts raises ValidationError."""
         response = '{"contradicts": "yes", "reasoning": "test"}'
         with pytest.raises(ValidationError, match=r"'contradicts' must be boolean"):
+            client._parse_response(response)
+
+    def test_parse_invalid_relationship_raises(self, client):
+        """Test invalid relationship value raises ValidationError."""
+        response = '{"relationship": "maybe", "contradicts": false, "reasoning": "test"}'
+        with pytest.raises(ValidationError, match=r"'relationship' must be one of"):
+            client._parse_response(response)
+
+    def test_parse_relationship_contradicts_mismatch_raises(self, client):
+        """Test relationship and contradicts boolean must agree."""
+        response = '{"relationship": "contradicts", "contradicts": false, "reasoning": "test"}'
+        with pytest.raises(ValidationError, match=r"requires contradicts=true"):
             client._parse_response(response)
 
     def test_parse_empty_reasoning_raises(self, client):

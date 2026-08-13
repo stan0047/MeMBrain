@@ -14,7 +14,7 @@ The processing layer coordinates:
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
 from typing import Optional
@@ -48,6 +48,7 @@ class ProcessingOutcome(Enum):
     NO_CONTRADICTION = "no_contradiction"
     REVIEW_REQUIRED = "review_required"
     REVISION_COMMITTED = "revision_committed"
+    RESTORATION_COMMITTED = "restoration_committed"
     REVISION_FAILED = "revision_failed"
     RETRIEVAL_FAILED = "retrieval_failed"
     REASONING_FAILED = "reasoning_failed"
@@ -73,6 +74,8 @@ class EvidenceProcessingResult:
         revision_id: ID of the belief revision record (if any).
         evidence_id: ID of the inserted evidence record (if any).
         invalidated_decision_ids: List of decision IDs that were invalidated (if any).
+        reconsideration_decision_ids: List of invalid decision IDs queued for reconsideration.
+        additional_results: Other revisions committed from the same evidence item.
         contradiction_reasoning: Reasoning from GLM for the selected contradiction (if any).
         contradiction_similarity: Similarity score of the selected candidate (if any).
         error_message: Error details if processing failed.
@@ -92,6 +95,8 @@ class EvidenceProcessingResult:
     revision_id: Optional[UUID] = None
     evidence_id: Optional[UUID] = None
     invalidated_decision_ids: Optional[list[UUID]] = None
+    reconsideration_decision_ids: Optional[list[UUID]] = None
+    additional_results: Optional[list[EvidenceProcessingResult]] = None
     contradiction_reasoning: Optional[str] = None
     contradiction_similarity: Optional[float] = None
     error_message: Optional[str] = None
@@ -132,6 +137,8 @@ class ProcessingRevisionError(ProcessingError):
 # Confidence policy constants (from technical design section 7)
 CONTRADICTION_NEW_CONFIDENCE = 0.15
 CONTRADICTION_NEW_STATUS = "revised"
+SUPPORT_NEW_CONFIDENCE = 0.80
+SUPPORT_NEW_STATUS = "active"
 
 
 class EvidenceProcessor:
@@ -236,6 +243,54 @@ class EvidenceProcessor:
                 )
         
         return contradictory[0]
+
+    def _select_support_candidate(
+        self,
+        analysis_result: EvidenceAnalysisResult
+    ) -> Optional[CandidateAssessment]:
+        """Select one revised belief that the evidence appears to support.
+
+        Prefer the explicit reasoning relationship. Older assessments without
+        relationship are treated as support only when they propose a higher
+        confidence.
+        """
+        supportive = [
+            ca for ca in analysis_result.candidates
+            if (
+                not ca.assessment.contradicts
+                and (
+                    ca.assessment.relationship == "supports"
+                    or ca.assessment.relationship is None
+                )
+                and ca.assessment.proposed_confidence is not None
+                and ca.assessment.proposed_confidence > ca.belief.confidence
+            )
+        ]
+
+        if not supportive:
+            return None
+
+        if len(supportive) == 1:
+            return supportive[0]
+
+        supportive.sort(
+            key=lambda ca: (ca.assessment.proposed_confidence or 0.0, ca.belief.similarity),
+            reverse=True,
+        )
+
+        if len(supportive) >= 2:
+            top = supportive[0]
+            second = supportive[1]
+            if (
+                abs((top.assessment.proposed_confidence or 0.0) - (second.assessment.proposed_confidence or 0.0)) < 1e-9
+                and abs(top.belief.similarity - second.belief.similarity) < 1e-9
+            ):
+                raise ProcessingValidationError(
+                    "Ambiguous support restoration selection: multiple candidates "
+                    "with equal proposed confidence and similarity. Review required."
+                )
+
+        return supportive[0]
     
     def _build_revision_input(
         self,
@@ -272,6 +327,30 @@ class EvidenceProcessor:
             revision_reason=candidate.assessment.reasoning,
             revision_agent_id=agent,
         )
+
+    def _build_support_revision_input(
+        self,
+        candidate: CandidateAssessment,
+        evidence_content: str,
+        source: str,
+        agent: str,
+    ) -> RevisionInput:
+        """Build RevisionInput for restoring confidence in a revised belief."""
+        proposed = candidate.assessment.proposed_confidence
+        new_confidence = proposed if proposed is not None else SUPPORT_NEW_CONFIDENCE
+        new_confidence = max(candidate.belief.confidence, min(1.0, new_confidence))
+
+        return RevisionInput(
+            belief_id=candidate.belief.belief_id,
+            evidence_content=evidence_content,
+            evidence_supports=True,
+            evidence_source=source,
+            evidence_agent_id=agent,
+            new_confidence=new_confidence,
+            new_status=SUPPORT_NEW_STATUS,
+            revision_reason=candidate.assessment.reasoning,
+            revision_agent_id=agent,
+        )
     
     def process_evidence(
         self,
@@ -305,7 +384,7 @@ class EvidenceProcessor:
         self._validate_input(evidence_content, source, agent)
         processed_at = datetime.now()
         
-        # Step 1: Analyze evidence against active beliefs
+        # Step 1: Analyze evidence against active beliefs for contradictions.
         analyzer = self._get_analyzer()
         try:
             analysis_result = analyzer.analyze_evidence(
@@ -313,6 +392,7 @@ class EvidenceProcessor:
                 source=source,
                 limit=self._max_candidates,
                 similarity_threshold=self._similarity_threshold,
+                statuses=("active",),
             )
         except PipelineValidationError as e:
             raise ProcessingValidationError(f"Analysis validation failed: {e}") from e
@@ -344,16 +424,55 @@ class EvidenceProcessor:
                 error_message=str(e),
             )
         
-        # Step 2: Check for candidates
-        if not analysis_result.candidates:
+        # Step 2: Always analyze revised beliefs for support/restoration too.
+        try:
+            restoration_result = analyzer.analyze_evidence(
+                evidence_content=evidence_content,
+                source=source,
+                limit=self._max_candidates,
+                similarity_threshold=self._similarity_threshold,
+                statuses=("revised",),
+            )
+            selected_support = self._select_support_candidate(restoration_result)
+        except PipelineValidationError as e:
+            raise ProcessingValidationError(f"Analysis validation failed: {e}") from e
+        except PipelineRetrievalError as e:
             return EvidenceProcessingResult(
                 evidence_content=evidence_content,
                 source=source,
                 agent=agent,
                 processed_at=processed_at,
-                outcome=ProcessingOutcome.NO_CANDIDATES,
+                outcome=ProcessingOutcome.RETRIEVAL_FAILED,
+                error_message=str(e),
             )
-        
+        except PipelineReasoningError as e:
+            return EvidenceProcessingResult(
+                evidence_content=evidence_content,
+                source=source,
+                agent=agent,
+                processed_at=processed_at,
+                outcome=ProcessingOutcome.REASONING_FAILED,
+                error_message=f"Reasoning failed for belief {e.candidate.belief_id}: {e}",
+            )
+        except PipelineError as e:
+            return EvidenceProcessingResult(
+                evidence_content=evidence_content,
+                source=source,
+                agent=agent,
+                processed_at=processed_at,
+                outcome=ProcessingOutcome.RETRIEVAL_FAILED,
+                error_message=str(e),
+            )
+        except ProcessingValidationError as e:
+            return EvidenceProcessingResult(
+                evidence_content=evidence_content,
+                source=source,
+                agent=agent,
+                processed_at=processed_at,
+                outcome=ProcessingOutcome.REVIEW_REQUIRED,
+                error_message=str(e),
+            )
+
         # Step 3: Select contradiction candidate
         try:
             selected = self._select_contradiction_candidate(analysis_result)
@@ -367,23 +486,89 @@ class EvidenceProcessor:
                 error_message=str(e),
             )
         
-        if selected is None:
+        if selected is None and selected_support is None:
+            outcome = (
+                ProcessingOutcome.NO_CANDIDATES
+                if not analysis_result.candidates and not restoration_result.candidates
+                else ProcessingOutcome.NO_CONTRADICTION
+            )
             return EvidenceProcessingResult(
                 evidence_content=evidence_content,
                 source=source,
                 agent=agent,
                 processed_at=processed_at,
-                outcome=ProcessingOutcome.NO_CONTRADICTION,
+                outcome=outcome,
             )
-        
-        # Step 4: Execute revision transaction
+
+        if selected is None and selected_support is not None:
+            support_input = self._build_support_revision_input(
+                candidate=selected_support,
+                evidence_content=evidence_content,
+                source=source,
+                agent=agent,
+            )
+            return self._commit_revision_result(
+                revision_input=support_input,
+                selected=selected_support,
+                evidence_content=evidence_content,
+                source=source,
+                agent=agent,
+                processed_at=processed_at,
+                outcome=ProcessingOutcome.RESTORATION_COMMITTED,
+            )
+
+        # Step 4: Execute contradiction revision. If the same evidence also
+        # restores a revised belief, commit that too and attach it as an
+        # additional result.
         revision_input = self._build_revision_input(
             candidate=selected,
             evidence_content=evidence_content,
             source=source,
             agent=agent,
         )
-        
+
+        primary_result = self._commit_revision_result(
+            revision_input=revision_input,
+            selected=selected,
+            evidence_content=evidence_content,
+            source=source,
+            agent=agent,
+            processed_at=processed_at,
+            outcome=ProcessingOutcome.REVISION_COMMITTED,
+        )
+
+        if primary_result.outcome != ProcessingOutcome.REVISION_COMMITTED or selected_support is None:
+            return primary_result
+
+        support_input = self._build_support_revision_input(
+            candidate=selected_support,
+            evidence_content=evidence_content,
+            source=source,
+            agent=agent,
+        )
+        support_result = self._commit_revision_result(
+            revision_input=support_input,
+            selected=selected_support,
+            evidence_content=evidence_content,
+            source=source,
+            agent=agent,
+            processed_at=processed_at,
+            outcome=ProcessingOutcome.RESTORATION_COMMITTED,
+        )
+
+        return replace(primary_result, additional_results=[support_result])
+
+    def _commit_revision_result(
+        self,
+        revision_input: RevisionInput,
+        selected: CandidateAssessment,
+        evidence_content: str,
+        source: str,
+        agent: str,
+        processed_at: datetime,
+        outcome: ProcessingOutcome,
+    ) -> EvidenceProcessingResult:
+        """Commit a prepared revision and return the processing result."""
         try:
             revision_result = revise_belief(revision_input)
         except ConsistencyValidationError as e:
@@ -420,7 +605,7 @@ class EvidenceProcessor:
             source=source,
             agent=agent,
             processed_at=processed_at,
-            outcome=ProcessingOutcome.REVISION_COMMITTED,
+            outcome=outcome,
             affected_belief_id=revision_result.belief_id,
             previous_belief_statement=selected.belief.statement,
             previous_confidence=revision_result.previous_confidence,
@@ -431,6 +616,7 @@ class EvidenceProcessor:
             revision_id=revision_result.revision_id,
             evidence_id=revision_result.evidence_id,
             invalidated_decision_ids=revision_result.invalidated_decisions,
+            reconsideration_decision_ids=revision_result.reconsideration_decisions,
             contradiction_reasoning=selected.assessment.reasoning,
             contradiction_similarity=selected.belief.similarity,
         )
