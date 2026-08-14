@@ -40,6 +40,7 @@ from membrain.actions import (
 )
 from membrain.embeddings import create_embedding_provider
 from membrain.reasoning import create_reasoning_client
+from membrain.integrations.cockroach_mcp import create_cockroach_mcp_client
 
 # Built frontend location (Vite build output, optional in dev/test runs).
 FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
@@ -327,6 +328,44 @@ async def status():
         "embeddings": embedding_status,
         "reasoning": reasoning_status,
         "checked_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+
+
+@app.get("/api/mcp/status")
+async def mcp_status():
+    """CockroachDB Managed MCP connection status for the demo UI.
+
+    Reports honest read-only MCP state:
+    - configured: COCKROACHDB_MCP_API_KEY is present in the environment.
+    - connected: a real session + tool list against the managed endpoint
+      succeeded (a live connection check, not a fabricated claim).
+    - read_only: always true — the application never permits writes via MCP.
+
+    No credentials are ever returned.
+    """
+    client = create_cockroach_mcp_client()
+    if not client.is_configured:
+        return {
+            "configured": False,
+            "connected": False,
+            "read_only": True,
+            "server": "CockroachDB Managed MCP",
+            "detail": "COCKROACHDB_MCP_API_KEY is not set",
+        }
+    connected = False
+    detail = None
+    try:
+        tools = client.list_tools()
+        connected = bool(tools)
+    except Exception as e:  # pragma: no cover - environment dependent
+        detail = str(e)
+    return {
+        "configured": True,
+        "connected": connected,
+        "read_only": True,
+        "server": "CockroachDB Managed MCP",
+        "detail": detail,
+        "tools": tools if connected else None,
     }
 
 
@@ -910,6 +949,16 @@ def _analysis_to_dict(analysis) -> dict:
     # Blast radius
     if analysis.blast_radius:
         base["blast_radius"] = _blast_radius_to_dict(analysis.blast_radius)
+
+    # MCP read-only inspection (when configured)
+    if getattr(analysis, "mcp_inspection", None) is not None:
+        insp = analysis.mcp_inspection
+        base["mcp_inspection"] = {
+            "available": insp.available,
+            "observation": insp.observation,
+            "tools": insp.tools or [],
+            "unavailable_reason": insp.unavailable_reason,
+        }
 
     # Candidates
     candidates = []

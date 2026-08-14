@@ -14,6 +14,7 @@ from typing import List, Optional
 from uuid import UUID
 
 from membrain.decisions import BlastRadiusReport
+from membrain.integrations.cockroach_mcp import McpInspectionResult
 
 
 class IncidentOutcome(str, Enum):
@@ -153,4 +154,5 @@ class IncidentAnalysis:
     decisions: List[AffectedDecision] = field(default_factory=list)
     actions: List[ActionSafety] = field(default_factory=list)
     blast_radius: Optional[BlastRadiusReport] = None
+    mcp_inspection: Optional[McpInspectionResult] = None
     warnings: List[str] = field(default_factory=list)

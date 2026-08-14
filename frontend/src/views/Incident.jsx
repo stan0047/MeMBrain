@@ -9,6 +9,7 @@ const STAGES = [
   { id: 'belief', title: 'Belief update', key: 'beliefs' },
   { id: 'decision', title: 'Decision impact', key: 'decisions' },
   { id: 'action', title: 'Action safety', key: 'actions' },
+  { id: 'mcp', title: 'MCP inspection', key: 'mcp_inspection' },
 ]
 
 function StageRow({ stage, status, detail }) {
@@ -56,6 +57,17 @@ function stageDetail(stageId, data) {
         return a.can_execute ? 'Action is safe to execute.' : `Action blocked: ${a.blocked_reason || 'decision not approved'}`
       }
       return 'No affected actions.'
+    case 'mcp':
+      if (data.mcp_inspection) {
+        if (data.mcp_inspection.available) {
+          const tools = (data.mcp_inspection.tools || []).length
+            ? ` via ${data.mcp_inspection.tools.join(', ')}`
+            : ''
+          return `${data.mcp_inspection.observation}${tools}`
+        }
+        return `MCP inspection unavailable: ${data.mcp_inspection.unavailable_reason || 'not configured'}`
+      }
+      return 'MCP inspection not included.'
     default:
       return null
   }
@@ -300,6 +312,14 @@ export default function Incident() {
                       <p style={{ marginTop: 8 }}>
                         <strong>Actions:</strong>{' '}
                         {result.actions.map((a) => `ref ${a.execution_ref}: ${a.can_execute ? 'can execute' : a.blocked_reason}`).join('; ')}
+                      </p>
+                    )}
+                    {result.mcp_inspection && (
+                      <p style={{ marginTop: 8 }}>
+                        <strong>MCP inspection:</strong>{' '}
+                        {result.mcp_inspection.available
+                          ? `${result.mcp_inspection.observation} (tools: ${(result.mcp_inspection.tools || []).join(', ')})`
+                          : `unavailable — ${result.mcp_inspection.unavailable_reason || 'not configured'}`}
                       </p>
                     )}
                     <p style={{ marginTop: 8 }}>

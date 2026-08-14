@@ -24,6 +24,9 @@ export const api = {
   async status() {
     return json(await fetch('/api/status'))
   },
+  async mcpStatus() {
+    return json(await fetch('/api/mcp/status'))
+  },
   async memoryMap() {
     return json(await fetch('/api/memory-map'))
   },

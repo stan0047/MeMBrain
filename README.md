@@ -999,6 +999,56 @@ every dependency belief is `active`. After a belief revision invalidates a
 decision, any later execution attempt is rejected and the action stays
 `pending`. No invalid decision can become an executed action.
 
+### CockroachDB Agent Integration
+
+The demo integrates the **official CockroachDB Cloud Managed MCP Server** as an
+agent-facing read-only inspection capability. It complements — never replaces —
+the transactional consistency kernel.
+
+Three CockroachDB capabilities work together:
+
+1. **Distributed Vector Indexing** — `VECTOR(1024)` embeddings with a cosine
+   vector index power semantic candidate retrieval.
+2. **Managed MCP Server** — the agent connects over Streamable HTTP
+   (`https://cockroachlabs.cloud/mcp`) using a CockroachDB Cloud service-account
+   API key (`COCKROACHDB_MCP_API_KEY`) and the official `mcp` Python SDK. During
+   incident analysis it observes the live canonical state (belief status,
+   dependent decisions, pending actions) entirely read-only. The demo exposes a
+   `GET /api/mcp/status` endpoint and a "MCP Inspection" stage in the incident
+   UI, showing the actual read-only observation.
+3. **Transactional memory kernel** — every belief revision, decision
+   invalidation, and action guard still runs in real CockroachDB transactions
+   via the existing psycopg consistency layer.
+
+Read-only safety is enforced in two layers:
+
+- A **least-privilege service account** scoped with the `mcp:read` Cloud RBAC
+  permission (the primary control).
+- **Application-side defense-in-depth** in `CockroachMCPClient.call_tool()`:
+  write tools (`create_database`, `create_table`, `insert_rows`) and
+  mutation-style SQL (`INSERT`/`UPDATE`/`DELETE`/`UPSERT`/DDL) are rejected
+  before any request is sent. The application never relies on prompt
+  instructions to prevent writes.
+
+MCP availability is optional: if `COCKROACHDB_MCP_API_KEY` is absent or the
+connection fails, incident analysis degrades gracefully and the result
+explicitly reports `mcp_inspection.unavailable`.
+
+Configuration:
+
+```bash
+# .env (never committed)
+COCKROACHDB_MCP_API_KEY=ccdb1_...
+COCKROACHDB_MCP_CLUSTER_ID=f7dfd10c-156e-435b-9573-d190a843a4d7
+COCKROACHDB_MCP_ENDPOINT=https://cockroachlabs.cloud/mcp
+COCKROACHDB_MCP_DATABASE=defaultdb
+```
+
+The service account must be granted the **Cluster Operator** (or Cluster Admin)
+role on the target cluster so the Managed MCP server can list and read the
+cluster's databases. The ccloud CLI and Agent Skills are not part of this
+integration.
+
 ## Hackathon Requirement Check
 
 CockroachDB technologies in use:
@@ -1009,9 +1059,12 @@ CockroachDB technologies in use:
 2. **CockroachDB Cloud** — persistent transactional memory and distributed SQL
    system of record for beliefs, evidence, revisions, decisions, dependencies,
    and actions.
+3. **CockroachDB Managed MCP Server** — read-only agent inspection of the
+   canonical memory state through the official CockroachDB Cloud Managed MCP
+   server (see "CockroachDB Agent Integration" below).
 
-The Managed MCP Server / ccloud / Agent Skills are **not** integrated in this
-repository and are **not** claimed here.
+The ccloud CLI and Agent Skills are **not** integrated in this repository and
+are **not** claimed here.
 
 AWS:
 

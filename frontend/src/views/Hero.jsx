@@ -12,12 +12,17 @@ function StatusDot({ label, ok, detail }) {
 
 function Hero({ onNavigate, health }) {
   const [status, setStatus] = useState(null)
+  const [mcp, setMcp] = useState(null)
 
   useEffect(() => {
     api
       .status()
       .then(setStatus)
       .catch(() => setStatus(null))
+    api
+      .mcpStatus()
+      .then(setMcp)
+      .catch(() => setMcp(null))
   }, [])
 
   return (
@@ -64,6 +69,11 @@ function Hero({ onNavigate, health }) {
               label="Bedrock"
               ok={status ? status.reasoning.configured : false}
               detail={status ? `Reasoning: ${status.reasoning.model} (${status.reasoning.configured ? 'configured' : 'not configured'})` : 'Checking…'}
+            />
+            <StatusDot
+              label="MCP"
+              ok={mcp ? mcp.connected : false}
+              detail={mcp ? `CockroachDB Managed MCP: ${mcp.connected ? 'Connected · Read-only' : mcp.detail || 'unreachable'}` : 'Checking…'}
             />
             <StatusDot
               label="API"

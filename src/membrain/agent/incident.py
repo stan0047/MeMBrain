@@ -83,6 +83,11 @@ from membrain.retrieval import (
     RetrievalValidationError,
     create_belief_retriever,
 )
+from membrain.integrations.cockroach_mcp import (
+    CockroachMCPClient,
+    McpInspectionResult,
+    create_cockroach_mcp_client,
+)
 
 from membrain.agent._exceptions import (
     IncidentActionSafetyError,
@@ -135,12 +140,24 @@ class IncidentAnalyzer:
         embedding_provider: Optional[EmbeddingProvider] = None,
         max_candidates: int = 5,
         similarity_threshold: Optional[float] = None,
+        mcp_client: Optional[CockroachMCPClient] = None,
     ) -> None:
         self._retriever = retriever
         self._reasoning_client = reasoning_client
         self._embedding_provider = embedding_provider
         self._max_candidates = max_candidates
         self._similarity_threshold = similarity_threshold
+        self._mcp_client = mcp_client
+
+    def _get_mcp_client(self) -> Optional[CockroachMCPClient]:
+        """Return the injected MCP client, or build one from config.
+
+        Returns None when MCP is not configured so callers degrade gracefully.
+        """
+        if self._mcp_client is not None:
+            return self._mcp_client
+        client = create_cockroach_mcp_client()
+        return client if client.is_configured else None
 
     def _get_retriever(self) -> BeliefRetriever:
         if self._retriever is not None:
@@ -382,6 +399,7 @@ class IncidentAnalyzer:
         if proc_result.invalidated_decision_ids:
             affected_decision_ids.update(proc_result.invalidated_decision_ids)
         action_safety = self._assess_action_safety(affected_decision_ids)
+        mcp_inspection = self._inspect_belief_via_mcp(changed_belief_id)
 
         return IncidentAnalysis(
             evidence_content=evidence_content,
@@ -399,6 +417,7 @@ class IncidentAnalyzer:
             decisions=affected_decisions,
             actions=action_safety,
             blast_radius=blast_radius,
+            mcp_inspection=mcp_inspection,
         )
 
     # ------------------------------------------------------------------ #
@@ -458,6 +477,7 @@ class IncidentAnalyzer:
         if assessment.contradicts:
             # Evidence contradicts an already-revised belief: no lifecycle
             # change. The historical belief is never reactivated.
+            mcp_inspection = self._inspect_belief_via_mcp(revised_belief_id)
             return IncidentAnalysis(
                 evidence_content=evidence_content,
                 source=source,
@@ -473,6 +493,7 @@ class IncidentAnalyzer:
                 decisions=affected_decisions,
                 actions=action_safety,
                 blast_radius=blast_radius,
+                mcp_inspection=mcp_inspection,
                 warnings=[
                     "Evidence contradicts a revised belief; the historical "
                     "belief is not reactivated and no new generation was created."
@@ -515,6 +536,7 @@ class IncidentAnalyzer:
         affected_decisions = self._decisions_from_report(blast_radius)
         affected_decision_ids = {d.decision_id for d in affected_decisions}
         action_safety = self._assess_action_safety(affected_decision_ids)
+        mcp_inspection = self._inspect_belief_via_mcp(revised_belief_id)
 
         return IncidentAnalysis(
             evidence_content=evidence_content,
@@ -549,6 +571,7 @@ class IncidentAnalyzer:
             decisions=affected_decisions,
             actions=action_safety,
             blast_radius=blast_radius,
+            mcp_inspection=mcp_inspection,
         )
 
     # ------------------------------------------------------------------ #
@@ -734,6 +757,89 @@ class IncidentAnalyzer:
                 return c.reasoning
         return ""
 
+    # ------------------------------------------------------------------ #
+    # MCP read-only inspection (optional, graceful degradation)
+    # ------------------------------------------------------------------ #
+
+    def _inspect_belief_via_mcp(self, belief_id: UUID) -> McpInspectionResult:
+        """Inspect a belief's live memory state via CockroachDB Managed MCP.
+
+        This is an optional observation stage. If MCP is not configured or the
+        connection fails, the analysis degrades gracefully: the result is
+        marked unavailable and the incident continues without fabricated data.
+        """
+        client = self._get_mcp_client()
+        if client is None:
+            return McpInspectionResult(
+                available=False,
+                observation="MCP inspection unavailable: COCKROACHDB_MCP_API_KEY is not set",
+                unavailable_reason="MCP is not configured",
+            )
+        try:
+            inspection = client.inspect_belief_dependencies(belief_id)
+        except Exception as e:
+            return McpInspectionResult(
+                available=False,
+                observation=f"MCP inspection unavailable: {e}",
+                unavailable_reason=str(e),
+            )
+        tools = list(inspection.get("tools") or [])
+        data = inspection.get("data") or {}
+        belief = data.get("belief")
+        dependents = data.get("dependents") or []
+        actions = data.get("actions") or []
+
+        observations = []
+        if belief:
+            status = belief.get("status")
+            if status:
+                observations.append(
+                    f"Belief {belief.get('id')} is {status} (live CockroachDB "
+                    f"state via MCP)."
+                )
+        for dep in dependents:
+            decision_id = self._row_val(dep, "decision_id")
+            belief_id = self._row_val(dep, "relevant_belief_id")
+            state = self._row_val(dep, "decision_state")
+            if decision_id and belief_id and state:
+                observations.append(
+                    f"Decision {decision_id} depends on belief {belief_id} and "
+                    f"is {state}."
+                )
+        for action in actions:
+            action_id = self._row_val(action, "id")
+            action_status = self._row_val(action, "status")
+            if action_id and action_status:
+                observations.append(f"Action {action_id} is {action_status}.")
+        if not observations:
+            observations.append("MCP inspection found no observable state.")
+
+        return McpInspectionResult(
+            available=True,
+            observation=" ".join(observations),
+            tools=tools,
+            detail=data,
+        )
+
+    @staticmethod
+    def _row_val(row, column: str, fallback=None):
+        if isinstance(row, dict):
+            return row.get(column, fallback)
+        if isinstance(row, (list, tuple)):
+            aliases = {
+                "id": 0,
+                "statement": 1,
+                "status": 2,
+                "decision_id": 0,
+                "decision_state": 2,
+                "relevant_belief_id": 3,
+                "is_executed": 4,
+            }
+            idx = aliases.get(column)
+            if idx is not None and idx < len(row):
+                return row[idx]
+        return fallback
+
 
 def create_incident_analyzer(
     retriever: Optional[BeliefRetriever] = None,
@@ -741,6 +847,7 @@ def create_incident_analyzer(
     embedding_provider: Optional[EmbeddingProvider] = None,
     max_candidates: Optional[int] = None,
     similarity_threshold: Optional[float] = None,
+    mcp_client: Optional[CockroachMCPClient] = None,
 ) -> IncidentAnalyzer:
     """Factory function to create an IncidentAnalyzer from configuration.
 
@@ -753,6 +860,8 @@ def create_incident_analyzer(
             AGENT_MAX_CANDIDATES).
         similarity_threshold: Min retrieval similarity (or env var
             AGENT_SIMILARITY_THRESHOLD).
+        mcp_client: Optional pre-configured CockroachDB Managed MCP client.
+            When omitted, a client is built from environment configuration.
     """
     effective_max = max_candidates
     if effective_max is None:
@@ -770,6 +879,7 @@ def create_incident_analyzer(
         embedding_provider=embedding_provider,
         max_candidates=effective_max,
         similarity_threshold=effective_threshold,
+        mcp_client=mcp_client,
     )
 
 
@@ -784,6 +894,7 @@ def analyze_incident(
     embedding_provider: Optional[EmbeddingProvider] = None,
     max_candidates: Optional[int] = None,
     similarity_threshold: Optional[float] = None,
+    mcp_client: Optional[CockroachMCPClient] = None,
 ) -> IncidentAnalysis:
     """Convenience function to analyze an incident with a default analyzer.
 
@@ -798,6 +909,7 @@ def analyze_incident(
         embedding_provider: Optional embedding provider for establishment.
         max_candidates: Max retrieval candidates.
         similarity_threshold: Min retrieval similarity.
+        mcp_client: Optional pre-configured CockroachDB Managed MCP client.
 
     Returns:
         IncidentAnalysis.
@@ -812,6 +924,7 @@ def analyze_incident(
         embedding_provider=embedding_provider,
         max_candidates=max_candidates,
         similarity_threshold=similarity_threshold,
+        mcp_client=mcp_client,
     )
     return analyzer.analyze_incident(
         evidence_content=evidence_content,

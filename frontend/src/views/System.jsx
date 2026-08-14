@@ -34,13 +34,15 @@ function tableRowCount(table) {
 export default function System() {
   const [memoryMap, setMemoryMap] = useState(null)
   const [status, setStatus] = useState(null)
+  const [mcp, setMcp] = useState(null)
   const [error, setError] = useState(null)
 
   useEffect(() => {
-    Promise.all([api.memoryMap(), api.status()])
-      .then(([m, s]) => {
+    Promise.all([api.memoryMap(), api.status(), api.mcpStatus()])
+      .then(([m, s, mc]) => {
         setMemoryMap(m)
         setStatus(s)
+        setMcp(mc)
       })
       .catch((e) => setError(e.message))
   }, [])
@@ -98,6 +100,39 @@ export default function System() {
               <span className="pill pill-neutral">{summary.decisions} decisions</span>
               <span className="pill pill-neutral">{summary.actions} actions</span>
               <span className="pill pill-neutral">{summary.evidence} evidence records</span>
+            </div>
+          </div>
+
+          <div className="card" style={{ marginBottom: 20 }}>
+            <h3 className="card-title" style={{ marginBottom: 12 }}>CockroachDB platform</h3>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+              <div className="callout callout-info">
+                <strong>Distributed Vector Index ✓</strong>
+                <div style={{ marginTop: 4 }}>
+                  VECTOR(1024) + cosine vector index in CockroachDB. Vector search
+                  is candidate retrieval only — never truth.
+                </div>
+              </div>
+              <div className="callout callout-info">
+                <strong>Managed MCP {mcp ? (mcp.connected ? '✓' : '—') : ''}</strong>
+                <div style={{ marginTop: 4 }}>
+                  {mcp
+                    ? mcp.connected
+                      ? `Connected · Read-only (${mcp.server})`
+                      : `Configured but unreachable: ${mcp.detail || 'no connection'}`
+                    : 'Checking…'}
+                </div>
+                <div style={{ marginTop: 4, color: 'var(--text-secondary)', fontSize: '0.85em' }}>
+                  Official CockroachDB Cloud Managed MCP server, read-only inspection only.
+                </div>
+              </div>
+              <div className="callout callout-info">
+                <strong>Transactional Memory ✓</strong>
+                <div style={{ marginTop: 4 }}>
+                  Belief revision, decision invalidation and action guards run in
+                  real CockroachDB transactions.
+                </div>
+              </div>
             </div>
           </div>
 
