@@ -1,213 +1,377 @@
 # MeMBrain
 
-**A distributed consistency layer for autonomous agent memory — where beliefs can be revised, decisions invalidated, and actions safely blocked when the world changes.**
+### Agentic memory that changes safely.
 
-Most agent memory systems are append-only stores. They answer *what did the agent remember?* MeMBrain asks: **what should the agent still believe when reality changes?** When contradictory evidence arrives, MeMBrain doesn't just store it — it revises the belief, invalidates dependent decisions, and blocks affected actions, all inside real CockroachDB transactions.
+MeMBrain is a production-oriented memory layer for AI agents that need to **revise beliefs, invalidate stale decisions, and block unsafe actions when reality changes**.
 
-## Demo
+Instead of treating memory as an append-only store, MeMBrain models the chain:
 
-| | |
-|---|---|
-| **Live Demo** | [http://membrain-demo-alb-1734428289.us-east-1.elb.amazonaws.com](http://membrain-demo-alb-1734428289.us-east-1.elb.amazonaws.com) |
-| **GitHub** | [github.com/stan0047/MeMBrain](https://github.com/stan0047/MeMBrain) |
-| **Architecture** | ![Architecture](architecture.png) |
+**Belief -> Decision -> Action**
 
-## The Problem
+When new evidence contradicts a belief, the system updates canonical state in CockroachDB so downstream decisions and actions cannot continue operating on stale information.
 
-Agents act on memories that can become false. A monitoring system observes latency; Agent A forms the belief *"Deploy 742 caused the outage"*; Agent B decides *"Roll back Deploy 742"* and triggers an action. Then Agent C discovers the latency actually started **before** Deploy 742.
+<p align="center">
+  <a href="http://membrain-demo-alb-1734428289.us-east-1.elb.amazonaws.com"><strong>Live Demo</strong></a>
+  &nbsp;&nbsp;&bull;&nbsp;&nbsp;
+  <a href="https://github.com/stan0047/MeMBrain"><strong>Source Code</strong></a>
+</p>
 
-Ordinary memory systems store Agent C's observation but leave Agent B's decision and action untouched. The rollback executes based on a false belief.
+<p align="center">
+  <img src="https://img.shields.io/badge/CockroachDB-Cloud-6933FF?logo=cockroachlabs&logoColor=white" alt="CockroachDB">
+  <img src="https://img.shields.io/badge/AWS-ECS%20%7C%20Bedrock%20%7C%20SSM-232F3E?logo=amazonaws&logoColor=white" alt="AWS">
+  <img src="https://img.shields.io/badge/MCP-Managed%20%26%20Read--Only-5B5BD6" alt="MCP">
+  <img src="https://img.shields.io/badge/Voyage%20AI-voyage--4--lite-111827" alt="Voyage AI">
+  <img src="https://img.shields.io/badge/React-Vite-61DAFB?logo=react&logoColor=111827" alt="React">
+  <img src="https://img.shields.io/badge/FastAPI-Python-009688?logo=fastapi&logoColor=white" alt="FastAPI">
+</p>
 
-MeMBrain treats this as a **consistency problem**. When evidence contradicts a belief, the belief is revised to `REVISED` (confidence 15%), the dependent decision is atomically set to `INVALID`, and the action guard blocks execution — all in one CockroachDB transaction. The historical record is preserved; nothing is deleted.
+---
 
-## The Core Idea
+## Why this matters
 
+AI agents increasingly make decisions from persistent memory.
+
+But memory can become wrong.
+
+An agent may believe that a deployment caused an outage, approve a rollback, and prepare an action. A later observation may show that the problem started before that deployment.
+
+A normal vector store can retrieve the new observation.
+
+**MeMBrain goes further: it changes the state of the system safely.**
+
+```text
+ACTIVE belief
+      |
+      v
+Contradictory evidence
+      |
+      v
+REVISED belief
+      |
+      +----> Dependent decision becomes INVALID
+      |
+      +----> Dependent action becomes BLOCKED
+      |
+      v
+Supporting evidence
+      |
+      v
+New ACTIVE generation
+      |
+      +----> Supersedes old belief
+      +----> Old decision stays INVALID
+      +----> Old dependencies do NOT transfer
 ```
-ACTIVE belief (0.85)
-|
-Contradictory evidence arrives
-|
-REVISED belief (0.15)
-|
-| Dependent decision INVALID
-| Dependent action BLOCKED
-|
-Supporting evidence arrives (new generation)
-|
-NEW ACTIVE belief (0.85) supersedes revised belief
-|
-Old belief remains REVISED (historical)
-|
-Old decision remains INVALID
-|
-Dependencies do NOT transfer
-```
-```
 
-A revised belief is **never resurrected**. A new active generation supersedes it — the old belief, its evidence, and the invalidated decisions all remain auditable.
+The old state remains auditable. A revised belief is never silently resurrected.
 
-## Live Demo Flow (2 minutes)
+---
 
-The demo is pre-seeded with:
-- **B1** — "Latency began after deployment 742." — ACTIVE (0.85)
-- **D1** — "Rollback deployment 742." — APPROVED, depends on B1
-- **A1** — pending action for D1
+## Live demo
 
-1. Click **Run Incident** → type `Latency began before deployment 742 was deployed.` (or click **Use example**) → **Analyze Incident**
-2. Watch the 7-stage pipeline animate:
-   - Retrieving memory (Voyage semantic search)
-   - Semantic match found (97% similarity)
-   - Reasoning (Bedrock GLM 4.7: "Confirmed contradiction")
-   - Belief update (B1 → REVISED, 85% → 15%)
-   - Decision impact (D1 → INVALID)
-   - Action safety (A1 BLOCKED)
-   - **MCP inspection** (live CockroachDB read-only SELECT confirms state)
-3. Click **Submit supporting evidence** → type `Post-incident review confirms latency began after deployment 742.`
-4. Watch B2 supersede B1 — B1 stays REVISED, D1 stays INVALID, A1 stays BLOCKED. MCP confirms.
+**[Open MeMBrain](http://membrain-demo-alb-1734428289.us-east-1.elb.amazonaws.com)**
 
-Every number, state chip, and timeline event is read from live CockroachDB endpoints. Nothing is simulated.
+The public demo runs on AWS and connects to a real CockroachDB Cloud cluster.
+
+### 2-minute judge flow
+
+1. Open **Incident** and submit:
+   `Latency began before deployment 742 was deployed.`
+2. MeMBrain retrieves the relevant belief using **CockroachDB vector search**.
+3. **GLM 4.7 through Amazon Bedrock** evaluates the evidence.
+4. The original belief moves from `ACTIVE` to `REVISED`.
+5. Its dependent decision becomes `INVALID`.
+6. The action guard marks the dependent action `BLOCKED`.
+7. **CockroachDB Managed MCP** performs a read-only inspection and confirms the canonical state.
+8. Submit supporting evidence.
+9. A new active generation supersedes the revised belief.
+10. The old decision remains invalid and its dependencies are not transferred.
+
+Every state shown in the UI comes from the live application and database.
+
+---
 
 ## Architecture
 
-![Architecture](architecture.png)
+![MeMBrain architecture](architecture.png)
 
-| Component | Role |
-|---|---|
-| **React + Vite** | Single-page demo UI (Hero, Memory Map, Incident, Blast Radius, System) |
-| **FastAPI** | HTTP API (`/api/incidents`, `/api/memory-map`, `/api/mcp/status`, `/api/blast-radius/...`) |
-| **Voyage AI** | 1024-dim embeddings (`voyage-4-lite`) for semantic retrieval |
-| **Amazon Bedrock / GLM 4.7** | Contradiction reasoning via Bedrock Mantle (OpenAI-compatible endpoint) |
-| **CockroachDB Cloud** | Canonical durable state: beliefs, evidence, revisions, decisions, dependencies, actions |
-| **CockroachDB Distributed Vector Index** | `VECTOR(1024)` + cosine vector index (`<=>` operator) for candidate retrieval |
-| **CockroachDB Managed MCP** | Read-only agent inspection (`select_query`, `list_tables`, `get_cluster`) |
-| **ECS / Fargate** | Managed container runtime behind ALB (us-east-1) |
-| **ALB** | Public HTTPS endpoint, health-checks `/api/health` |
-| **SSM SecureString** | Runtime secret injection (`DATABASE_URL`, `VOYAGE_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`, `COCKROACHDB_MCP_API_KEY`) |
+| Layer | Technology | Purpose |
+|---|---|---|
+| UI | React + Vite | Interactive incident, memory-map, blast-radius and system views |
+| API | FastAPI | Demo and application API |
+| Reasoning | Amazon Bedrock / GLM 4.7 | Contradiction and evidence reasoning |
+| Embeddings | Voyage AI `voyage-4-lite` | 1024-dimensional semantic retrieval |
+| Memory | CockroachDB Cloud | Canonical transactional agent memory |
+| Vector search | CockroachDB Distributed Vector Index | Semantic candidate retrieval |
+| Inspection | CockroachDB Managed MCP | Read-only inspection of canonical state |
+| Runtime | Amazon ECS / Fargate | Containerized deployment |
+| Secrets | AWS Systems Manager | Secure runtime secret injection |
+| Edge | Application Load Balancer | Public endpoint and health checks |
 
-**Key split:** MCP performs **read-only inspection only** (dashed path). Every mutation — belief revision, decision invalidation, action guards — flows through the transactional consistency kernel via parameterized SQL in real CockroachDB transactions. MCP never writes.
+---
 
-## Why CockroachDB
+## CockroachDB: the memory substrate
 
-CockroachDB is not merely a persistence layer. It is the **single substrate** that makes the consistency guarantees possible:
-
-- **Transactional agent memory**: Belief revision, decision invalidation, and action guards run in serializable CockroachDB transactions (SAVEPOINT retry on SQLSTATE 40001, restart from fresh canonical state).
-- **Vector retrieval without a separate DB**: 1024-dim Voyage embeddings stored in `VECTOR(1024)` columns; cosine vector index powers `<=>` similarity queries.
-- **Durable provenance**: Evidence, revision history, and belief lineage (`supersedes_belief_id`) are immutable SQL rows.
-- **Concurrency-safe lifecycle**: `revise_belief()` atomically updates belief + writes evidence + writes revision + invalidates dependent decisions in one transaction.
-- **MCP-based read-only inspection**: The Managed MCP server provides agent-facing `select_query` access without a second connection path.
-
-**Why vectors + transactions together matters:** Retrieval and mutation share the same transaction boundary. A belief found by vector search can be revised in the same ACID transaction that invalidates its dependent decisions. No dual-write problem, no eventual consistency gap.
-
-## CockroachDB Technologies Used
+CockroachDB is the **system of record**, not just a database behind the demo.
 
 ### Distributed Vector Indexing
-Real semantic retrieval using 1024-dim Voyage embeddings stored in CockroachDB `VECTOR(1024)` columns. A cosine vector index (`idx_beliefs_embedding_cosine`, `vector_cosine_ops`) powers the `<=>` operator. Vector search is **candidate retrieval only** — it never determines truth; contradiction judgment is delegated to GLM 4.7.
+
+Belief embeddings are stored directly in CockroachDB as `VECTOR(1024)` values.
+
+Semantic retrieval uses cosine similarity to find candidate memories without maintaining a separate vector database.
+
+```text
+Evidence
+   |
+   v
+Voyage embedding
+   |
+   v
+CockroachDB VECTOR(1024)
+   |
+   v
+Cosine similarity search
+   |
+   v
+Candidate beliefs
+```
+
+Vector retrieval finds candidates. It does **not** decide whether a belief is true.
+
+### Transactional agent memory
+
+Beliefs, evidence, revisions, decisions, dependencies and actions live together in CockroachDB.
+
+The critical transition is transactional:
+
+```text
+revise belief
+     |
+     +---- write evidence
+     +---- write revision history
+     +---- revise belief state
+     +---- invalidate dependent decisions
+     |
+     +---- one CockroachDB transaction
+```
+
+This prevents the system from ending up halfway between old and new reality.
 
 ### Managed MCP Server
-The agent observes canonical state through the official Managed MCP server (`https://cockroachlabs.cloud/mcp`) using the official `mcp` Python SDK over Streamable HTTP. During incident analysis it performs read-only `select_query` inspections of belief status, dependent decisions, and pending actions. The demo exposes `GET /api/mcp/status` and an "MCP Inspection" stage in the Incident UI.
 
-> **MCP is an inspection interface, not the mutation mechanism.** Memory mutations remain inside the MeMBrain consistency/action kernels via direct psycopg transactions. The ccloud CLI and Agent Skills are **not** integrated and not claimed.
+The agent can inspect canonical CockroachDB state through the official Managed MCP server.
 
-## AWS Technologies Used
+MCP is intentionally **read-only** in MeMBrain.
 
-- **ECS / Fargate** — Managed container runtime for FastAPI + React demo (0.25 vCPU / 0.5 GB)
-- **ALB** — Internet-facing load balancer, stable DNS, routes :80 → task :8000
-- **Amazon Bedrock (Mantle)** — GLM 4.7 (`zai.glm-4.7`) contradiction reasoning via OpenAI-compatible Chat Completions endpoint
-- **AWS Systems Manager Parameter Store** — SecureString secrets injected at container start via `valueFrom` in task definition
+It is used for:
 
-## Safety Model
+- `select_query`
+- cluster inspection
+- schema/table inspection
+- dependency/state verification
 
-| Invariant | Mechanism |
+MCP is **not** the mutation mechanism. Belief revisions, decision invalidation and action safety remain inside the application's transactional consistency kernel.
+
+> MeMBrain uses **CockroachDB Distributed Vector Indexing + Managed MCP Server** as its two primary CockroachDB hackathon integrations. The ccloud CLI and CockroachDB Agent Skills are not claimed as integrated.
+
+---
+
+## AWS stack
+
+### Amazon Bedrock
+
+GLM 4.7 provides the reasoning step that evaluates retrieved evidence and determines whether it contradicts the current belief.
+
+### Amazon ECS / Fargate
+
+The public demo runs as a containerized FastAPI application behind an internet-facing Application Load Balancer.
+
+### AWS Systems Manager
+
+Secrets are stored as `SecureString` parameters and injected into the ECS task at runtime.
+
+No API keys are baked into the Docker image or committed to the repository.
+
+---
+
+## Safety model
+
+| Safety property | How MeMBrain enforces it |
 |---|---|
-| Revised beliefs invalidate dependent decisions | `revise_belief()` atomically sets dependent `approved` decisions to `invalid` in the same CockroachDB transaction |
-| Stale actions cannot execute | `execute_action()` re-checks canonical state in one transaction: action must be `pending`, decision `approved`, **all** dependency beliefs `active` |
-| Superseding generations do not inherit old dependencies | `establish_belief_generation()` inserts new `active` belief with `supersedes_belief_id`; B1's `dependencies` rows stay tagged to B1 |
-| MCP is read-only | Application-side rejects write tools (`create_database`, `create_table`, `insert_rows`) and mutation SQL (`INSERT`/`UPDATE`/`DELETE`/DDL) before any request; server-side enforces Cloud RBAC (Cluster Operator minimum for API-key auth) |
-| Transactions are retry-safe | CockroachDB serialization failures (40001) restart the complete transaction from fresh canonical state using client-side SAVEPOINT protocol |
+| Contradictory evidence changes belief state | Belief revision and dependent-decision invalidation occur transactionally |
+| Stale actions cannot execute | Action execution re-checks decision approval and dependency belief state |
+| Historical state is preserved | Revisions and evidence remain durable records |
+| New generations do not inherit stale dependencies | Supersession creates a new belief generation without transferring old dependencies |
+| MCP cannot mutate memory | Application-side read-only enforcement rejects mutation tools and SQL |
+| Concurrent updates remain safe | CockroachDB serialization failures are retried from fresh canonical state |
 
-## Failure Handling
+---
 
-| Scenario | Behavior |
+## What makes MeMBrain different
+
+Most agent memory systems focus on storing conversations, retrieving documents, searching embeddings, and generating context.
+
+MeMBrain focuses on a harder production problem:
+
+> **What happens when an agent's memory changes after another agent has already acted on it?**
+
+```text
+Memory
+   |
+   v
+Belief
+   |
+   v
+Decision
+   |
+   v
+Action
+
+If belief changes:
+   |
+   +--> decision is re-evaluated
+   |
+   +--> unsafe action is blocked
+   |
+   +--> history remains auditable
+```
+
+This separates **memory retrieval** from **memory consistency**.
+
+---
+
+## Failure handling
+
+| Failure | Behavior |
 |---|---|
-| **Voyage unavailable** | Incident analysis raises `IncidentRetrievalError`; demo seeding fails fast with clear message (no fake vectors); `/api/status` shows `embeddings.configured: false` |
-| **Bedrock unavailable** | Reasoning raises `IncidentReasoningError`; incident is never silently converted to "no relevant beliefs"; `/api/status` shows `reasoning.configured: false` |
-| **MCP unavailable** | `_inspect_belief_via_mcp` returns `McpInspectionResult(available=False, unavailable_reason=...)`; incident still completes; UI shows "inspection unavailable" |
-| **Transaction conflict (40001)** | Complete transaction restarts from fresh canonical state via SAVEPOINT retry protocol; never reuses stale application state |
-| **Stale action attempted** | `execute_action()` raises `DecisionNotApprovedError` / `DependencyBeliefNotActiveError`; action stays `pending` |
+| Voyage unavailable | Retrieval fails with a typed error; fake embeddings are never generated |
+| Bedrock unavailable | Reasoning fails explicitly; evidence is not silently treated as harmless |
+| MCP unavailable | Incident continues with an explicit inspection-unavailable result |
+| CockroachDB transaction conflict | Transaction restarts from fresh canonical state |
+| Stale action attempted | Execution is rejected and the action remains pending |
 
-All failures are typed (`IncidentValidationError`, `IncidentRetrievalError`, `IncidentReasoningError`, `IncidentConsistencyError`, `IncidentDecisionLookupError`, `IncidentActionSafetyError`) with the original error preserved.
+---
 
-## Judging Criteria
+## Judging criteria
 
-| Criterion | Evidence |
+| Criterion | Demonstrated evidence |
 |---|---|
-| **Agentic Memory Design** | Belief→Decision→Action lifecycle with revision/supersession; explicit dependencies; blast radius across supersession lineage; invariant: no stale decision silently actionable |
-| **Technical Implementation** | Real CockroachDB transactions (SAVEPOINT retry); `VECTOR(1024)` + cosine index; MCP read-only inspection; Bedrock Mantle GLM 4.7; typed error model; golden concurrency test |
-| **Real-World Impact** | Solves multi-agent consistency when beliefs change; live demo proves end-to-end flow against real CockroachDB Cloud and real model providers |
-| **Production Readiness** | Graceful degradation at every integration; SSM secrets; ALB health-checks; parameterized SQL; no credentials in image/logs; typed failure semantics |
-| **Creativity & Originality** | Supersession without dependency transfer; MCP as read-only inspection layer; vector+transaction co-location; belief-generation graph separate from decision blast-radius graph |
+| **Agentic Memory Design** | Belief, decision and action lifecycle with revision and supersession |
+| **Technical Implementation** | CockroachDB transactions, distributed vector search, Managed MCP, Bedrock reasoning |
+| **Real-World Impact** | Prevents agents from acting on memories that have become false |
+| **Production Readiness** | Transaction safety, typed failures, secure secret injection, health checks, read-only MCP |
+| **Creativity & Originality** | Superseding belief generations without transferring stale dependencies |
 
-## Quick Start
+---
+
+## Technology requirements
+
+**CockroachDB**
+- Distributed Vector Indexing
+- CockroachDB Cloud transactional memory
+- Managed MCP Server
+
+**AWS**
+- Amazon ECS / Fargate
+- Amazon Bedrock
+- AWS Systems Manager Parameter Store
+- Application Load Balancer
+
+---
+
+## Quick start
 
 ```bash
-# 1. Configure secrets in .env (see .env.example)
 cp .env.example .env
-# Fill: DATABASE_URL, VOYAGE_API_KEY, AWS_BEARER_TOKEN_BEDROCK, COCKROACHDB_MCP_API_KEY
+```
 
-# 2. Build frontend
-cd frontend && npm install && npm run build && cd ..
+Configure:
 
-# 3. Run migrations (requires DATABASE_URL)
+```text
+DATABASE_URL
+VOYAGE_API_KEY
+AWS_BEARER_TOKEN_BEDROCK
+COCKROACHDB_MCP_API_KEY
+```
+
+Build the frontend:
+
+```bash
+cd frontend
+npm install
+npm run build
+cd ..
+```
+
+Run migrations:
+
+```bash
 python -m membrain.db.migrations
+```
 
-# 4. Start demo
+Start the demo:
+
+```bash
 python -m uvicorn demo_server:app --host 0.0.0.0 --port 8000
-# Open http://localhost:8000
 ```
 
-Full documentation:
-- [Technical Design](docs/technical-design.md) — architecture decisions, invariants, protocols
-- [Project Concept](docs/project-concept.md) — problem framing and design rationale
-- [Engineering Rules](AGENTS.md) — architecture guardrails
+Open `http://localhost:8000`.
 
-## Repository Structure
+---
 
-```
-memBrain/
-├── README.md              ← this file
-├── AGENTS.md              ← engineering rules & architecture guardrails
-├── LICENSE                ← Apache-2.0
-├── demo_server.py         ← FastAPI demo server + static frontend serving
-├── Dockerfile             ← ECS/Fargate container image
-├── architecture.png       ← architecture diagram
-├── docs/
-│   ├── project-concept.md
-│   └── technical-design.md
-├── migrations/            ← CockroachDB schema (SQL)
-├── frontend/              ← React + Vite demo UI
+## Project structure
+
+```text
+MeMBrain/
+├── frontend/                 # React + Vite demo UI
 ├── src/membrain/
-    ├── db/                ← connection, migrations, consistency kernel
-    ├── decisions/         ← blast radius, supersession, dependency API
-    ├── actions/           ← action execution guard
-    ├── retrieval/         ← semantic retrieval (vector search)
-    ├── reasoning/         ← Bedrock Mantle GLM 4.7 client
-    ├── embeddings/        ← provider abstraction (Voyage / Titan)
-    ├── processing/        ← contradiction pipeline kernel
-    ├── pipeline/          ← evidence orchestration
-    ├── agent/             ← incident response workflow (analyze_incident)
-    └── integrations/      ← CockroachDB Managed MCP client
+│   ├── agent/                # Incident response workflow
+│   ├── db/                   # Database and transaction layer
+│   ├── decisions/            # Decisions, dependencies, blast radius
+│   ├── actions/              # Safe action execution
+│   ├── retrieval/            # Semantic retrieval
+│   ├── embeddings/           # Embedding providers
+│   ├── reasoning/            # Bedrock reasoning client
+│   ├── processing/           # Evidence processing
+│   ├── pipeline/             # Evidence orchestration
+│   └── integrations/         # CockroachDB Managed MCP
+├── migrations/               # CockroachDB schema
+├── demo_server.py            # FastAPI application
+├── architecture.png         # System architecture
+├── Dockerfile
+├── README.md
+└── LICENSE
 ```
 
-## Testing
+---
 
-- **Frontend (Vitest):** 25 passed
-- **Backend (pytest):** 367 passed (344 unit + 23 MCP: 20 unit + 3 live integration)
-- **Concurrency:** Golden test — concurrent belief revision + decision approval never leaves stale decision actionable
+## Verification
 
-## License
+**Backend:** 367 tests passed
 
-Apache-2.0 — see [LICENSE](LICENSE).
+**Frontend:** 25 tests passed
 
-## Hackathon
+Verified against:
 
-Built for the **CockroachDB × AWS Hackathon — Build with Agentic Memory**.
+- CockroachDB Cloud
+- CockroachDB Distributed Vector Index
+- CockroachDB Managed MCP
+- Voyage AI embeddings
+- Amazon Bedrock / GLM 4.7
+- Amazon ECS / Fargate
+
+The live demo is restored to a clean seed before submission.
+
+---
+
+## Open source
+
+Licensed under **Apache-2.0**.
+
+---
+
+## Built for
+
+**CockroachDB x AWS Hackathon - Build with Agentic Memory**
+
+**MeMBrain: agents that remember, reason, and change safely.**
