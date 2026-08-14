@@ -14,15 +14,19 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 from uuid import UUID
 
 import psycopg
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from membrain.agent import analyze_incident
+from membrain.db.connection import health_check
 from membrain.db.consistency import get_belief as get_belief_from_consistency
 from membrain.decisions import get_belief_blast_radius, get_superseding_generations
 from membrain.actions import (
@@ -35,6 +39,10 @@ from membrain.actions import (
     DependencyBeliefNotActiveError,
 )
 from membrain.embeddings import create_embedding_provider
+from membrain.reasoning import create_reasoning_client
+
+# Built frontend location (Vite build output, optional in dev/test runs).
+FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
 
 app = FastAPI(title="memBrain Hackathon Demo", version="0.1.0")
 
@@ -207,8 +215,24 @@ def _ensure_demo_seeded() -> None:
 
 @app.get("/")
 async def root():
-    """Serve the demo UI."""
+    """Serve the demo UI.
+
+    Serves the built frontend (frontend/dist/index.html) when present;
+    falls back to the minimal inline UI otherwise (e.g. unbuilt checkout).
+    """
+    index_html = FRONTEND_DIST / "index.html"
+    if index_html.exists():
+        return FileResponse(str(index_html))
     return HTMLResponse(_html_ui())
+
+
+# Serve built frontend assets (Vite output) when present.
+if (FRONTEND_DIST / "assets").exists():
+    app.mount(
+        "/assets",
+        StaticFiles(directory=str(FRONTEND_DIST / "assets")),
+        name="frontend-assets",
+    )
 
 
 @app.get("/api/health")
@@ -256,6 +280,166 @@ async def submit_incident(req: IncidentRequest):
     output = _analysis_to_dict(result)
 
     return output
+
+
+@app.get("/api/status")
+async def status():
+    """Real component status for the demo UI.
+
+    - database: live CockroachDB health check (SELECT 1).
+    - embeddings: provider construction (validates config).
+    - reasoning: client construction (validates config).
+
+    Each field reports honestly what was actually checked; nothing is
+    fabricated. Network reachability of Voyage/Bedrock is only probed when
+    the provider is actually used, so these report "configured" state.
+    """
+    db_status = {"ok": False, "detail": None}
+    try:
+        db_status["ok"] = bool(health_check())
+    except Exception as e:  # pragma: no cover - depends on environment
+        db_status["detail"] = str(e)
+
+    embedding_status = {
+        "provider": os.getenv("EMBEDDING_PROVIDER", "titan"),
+        "configured": False,
+        "detail": None,
+    }
+    try:
+        create_embedding_provider()
+        embedding_status["configured"] = True
+    except Exception as e:
+        embedding_status["detail"] = str(e)
+
+    reasoning_status = {
+        "model": os.getenv("BEDROCK_REASONING_MODEL_ID", "zai.glm-4.7"),
+        "configured": False,
+        "detail": None,
+    }
+    try:
+        create_reasoning_client()
+        reasoning_status["configured"] = True
+    except Exception as e:
+        reasoning_status["detail"] = str(e)
+
+    return {
+        "database": db_status,
+        "embeddings": embedding_status,
+        "reasoning": reasoning_status,
+        "checked_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+
+
+@app.get("/api/memory-map")
+async def memory_map():
+    """Read-only aggregate of every entity the memory map renders.
+
+    Returns all beliefs (active and revised), evidence, decisions, actions
+    and dependency edges from CockroachDB. The UI derives the graph from
+    this single read-only snapshot; nothing is fabricated client-side.
+    """
+    from membrain.db.connection import get_connection
+
+    _ensure_demo_seeded()
+
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, statement, status, confidence, version, supersedes_belief_id, created_at, updated_at "
+                "FROM beliefs ORDER BY created_at"
+            )
+            beliefs = [
+                {
+                    "id": str(r[0]),
+                    "statement": r[1],
+                    "status": r[2],
+                    "confidence": r[3],
+                    "version": r[4],
+                    "supersedes_belief_id": str(r[5]) if r[5] else None,
+                    "created_at": str(r[6]),
+                    "updated_at": str(r[7]),
+                }
+                for r in cur.fetchall()
+            ]
+
+            cur.execute(
+                "SELECT id, belief_id, content, supports, source, agent_id, created_at "
+                "FROM evidence ORDER BY created_at"
+            )
+            evidence = [
+                {
+                    "id": str(r[0]),
+                    "belief_id": str(r[1]),
+                    "content": r[2],
+                    "supports": r[3],
+                    "source": r[4],
+                    "agent_id": r[5],
+                    "created_at": str(r[6]),
+                }
+                for r in cur.fetchall()
+            ]
+
+            cur.execute(
+                "SELECT id, description, status, created_by_agent, created_at, updated_at "
+                "FROM decisions ORDER BY created_at"
+            )
+            decisions = [
+                {
+                    "id": str(r[0]),
+                    "description": r[1],
+                    "status": r[2],
+                    "created_by_agent": r[3],
+                    "created_at": str(r[4]),
+                    "updated_at": str(r[5]),
+                }
+                for r in cur.fetchall()
+            ]
+
+            cur.execute(
+                "SELECT id, decision_id, status, execution_ref, created_at, updated_at "
+                "FROM actions ORDER BY created_at"
+            )
+            actions = [
+                {
+                    "id": str(r[0]),
+                    "decision_id": str(r[1]),
+                    "status": r[2],
+                    "execution_ref": r[3],
+                    "created_at": str(r[4]),
+                    "updated_at": str(r[5]),
+                }
+                for r in cur.fetchall()
+]
+
+            cur.execute(
+                "SELECT belief_id, decision_id, dependency_type, created_at "
+                "FROM dependencies ORDER BY created_at"
+            )
+            dependencies = [
+                {
+                    "belief_id": str(r[0]),
+                    "decision_id": str(r[1]),
+                    "dependency_type": r[2],
+                    "created_at": str(r[3]),
+                }
+                for r in cur.fetchall()
+            ]
+
+            cur.execute("SELECT COUNT(*) FROM belief_revisions")
+            revision_count = cur.fetchone()[0]
+    finally:
+        conn.close()
+
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "beliefs": beliefs,
+        "evidence": evidence,
+        "decisions": decisions,
+        "actions": actions,
+        "dependencies": dependencies,
+        "revision_count": revision_count,
+    }
 
 
 @app.get("/api/beliefs")
@@ -338,6 +522,141 @@ async def get_belief(belief_id: str):
         "created_at": str(belief["created_at"]),
         "updated_at": str(belief["updated_at"]),
     }
+
+
+@app.get("/api/beliefs/{belief_id}/timeline")
+async def belief_timeline(belief_id: str):
+    """Lifecycle timeline for a belief, with real CockroachDB timestamps.
+
+    Returns a chronologically ordered list of lifecycle events built from
+    canonical rows only:
+    - belief_established       (beliefs.created_at)
+    - evidence_created         (evidence.created_at, supports flag)
+    - belief_revised           (belief_revisions.created_at)
+    - decision_created         (dependencies -> decisions.created_at)
+    - decision_invalidated     (dependencies -> decisions.updated_at)
+    - generation_established   (superseding beliefs.created_at)
+    """
+    try:
+        bid = UUID(belief_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid belief ID format")
+
+    _ensure_demo_seeded()
+
+    from membrain.db.connection import get_connection
+
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT statement, status, confidence, created_at FROM beliefs WHERE id = %s",
+                (str(bid),),
+            )
+            belief_row = cur.fetchone()
+            if belief_row is None:
+                raise HTTPException(status_code=404, detail=f"Belief {belief_id} not found")
+            events = [
+                {
+                    "type": "belief_established",
+                    "label": "Belief established",
+                    "at": str(belief_row[3]),
+                    "detail": belief_row[0],
+                    "status": belief_row[1],
+                    "confidence": belief_row[2],
+                }
+            ]
+
+            cur.execute(
+                "SELECT content, supports, source, created_at FROM evidence WHERE belief_id = %s ORDER BY created_at",
+                (str(bid),),
+            )
+            for e in cur.fetchall():
+                events.append(
+                    {
+                        "type": "evidence_created",
+                        "label": "Supporting evidence" if e[1] else "Contradicting evidence",
+                        "at": str(e[3]),
+                        "detail": e[0],
+                        "supports": e[1],
+                        "source": e[2],
+                    }
+                )
+
+            cur.execute(
+                "SELECT previous_status, new_status, previous_confidence, new_confidence, reason, created_at "
+                "FROM belief_revisions WHERE belief_id = %s ORDER BY created_at",
+                (str(bid),),
+            )
+            for r in cur.fetchall():
+                events.append(
+                    {
+                        "type": "belief_revised",
+                        "label": "Belief revised",
+                        "at": str(r[5]),
+                        "detail": r[4],
+                        "previous_status": r[0],
+                        "new_status": r[1],
+                        "previous_confidence": r[2],
+                        "new_confidence": r[3],
+                    }
+                )
+
+            cur.execute(
+                """
+                SELECT d.id, d.description, d.status, d.created_at, d.updated_at
+                FROM dependencies dep
+                JOIN decisions d ON d.id = dep.decision_id
+                WHERE dep.belief_id = %s
+                ORDER BY d.created_at
+                """,
+                (str(bid),),
+            )
+            for d in cur.fetchall():
+                events.append(
+                    {
+                        "type": "decision_created",
+                        "label": "Decision approved",
+                        "at": str(d[3]),
+                        "detail": d[1],
+                        "decision_id": str(d[0]),
+                        "status": d[2],
+                    }
+                )
+                if d[2] == "invalid":
+                    events.append(
+                        {
+                            "type": "decision_invalidated",
+                            "label": "Decision invalidated",
+                            "at": str(d[4]),
+                            "detail": d[1],
+                            "decision_id": str(d[0]),
+                            "status": "invalid",
+                        }
+                    )
+
+            cur.execute(
+                "SELECT id, statement, status, confidence, created_at "
+                "FROM beliefs WHERE supersedes_belief_id = %s ORDER BY created_at",
+                (str(bid),),
+            )
+            for g in cur.fetchall():
+                events.append(
+                    {
+                        "type": "generation_established",
+                        "label": "New generation established",
+                        "at": str(g[4]),
+                        "detail": g[1],
+                        "belief_id": str(g[0]),
+                        "status": g[2],
+                        "confidence": g[3],
+                    }
+                )
+
+            events.sort(key=lambda e: (e["at"], e["type"]))
+            return {"belief_id": str(bid), "events": events}
+    finally:
+        conn.close()
 
 
 @app.get("/api/blast-radius/{belief_id}")

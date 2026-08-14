@@ -1,3 +1,6 @@
+# Build the React frontend before building this image:
+#   cd frontend && npm install && npm run build
+# The image expects the built assets at frontend/dist.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -8,6 +11,7 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY src ./src
 COPY demo_server.py ./
+COPY frontend/dist ./frontend/dist
 
 RUN pip install --no-cache-dir ".[demo]"
 

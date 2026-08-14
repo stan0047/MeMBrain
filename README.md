@@ -807,11 +807,24 @@ rolls back, leaving the action `pending` with no partial state.
 
 ## Live Demo
 
-The demo is a small HTTP API + single-page UI that walks a judge through the
-complete memBrain agentic-memory workflow end to end: evidence in, belief
-revision, decision invalidation, blast radius, action blocking, and
-supersession — all driven by the existing domain kernels against real
-CockroachDB state.
+The demo is a small HTTP API plus a polished React + Vite single-page app that
+walks a judge through the complete memBrain agentic-memory workflow end to end:
+evidence in, belief revision, decision invalidation, blast radius, action
+blocking, and supersession — all driven by the existing domain kernels against
+real CockroachDB state. The UI never fabricates data: every number, state chip,
+timeline event, and edge is read from the live read-only endpoints
+(`/api/status`, `/api/memory-map`, `/api/beliefs/{id}/timeline`,
+`/api/beliefs/{id}/blast-radius`, `/api/beliefs/{id}/superseding-generations`).
+
+The app has five views:
+
+| View | What it shows |
+|---|---|
+| **Hero** | Landing with live health, embedding, and reasoning status |
+| **Memory Map** | Interactive SVG graph of beliefs / evidence / decisions / actions with supports, contradicts, depends-on, and supersedes edges; click any node for its full record |
+| **Incident** | Submit evidence → watch the 6-stage pipeline (retrieval → semantic match → reasoning → belief update → decision impact → action safety), then establish a new superseding generation |
+| **Blast Radius** | Counterfactual impact tree + lifecycle timeline for any belief, across its full supersession lineage |
+| **System** | Live CockroachDB table inventory and the vector-search / transactional-memory pipeline |
 
 ### Public deployment
 
@@ -831,7 +844,9 @@ Application Load Balancer:
 | CockroachDB Cloud | Durable canonical state (external to AWS) |
 
 The container runs the exact image built from this repository
-(`Dockerfile`, `python:3.12-slim`, `pip install --no-cache-dir ".[demo]"`).
+(`Dockerfile`, `python:3.12-slim`, `pip install --no-cache-dir ".[demo]"`,
+with the Vite-built frontend at `frontend/dist`). Build the frontend first
+with `cd frontend && npm install && npm run build` before `docker build`.
 No secrets are baked into the image — all secrets are injected at runtime from
 SSM Parameter Store. Seeding is lazy: on the first request the server inserts
 the deterministic demo scenario (B1/D1/A1) if it is missing, using a single
@@ -874,17 +889,29 @@ python -m membrain.db.migrations
 
 ### How to start the demo
 
+Build the frontend once, then run the server (the backend serves the built
+frontend from `frontend/dist`):
+
 ```bash
 pip install -r requirements.txt
 pip install -e ".[demo]"
+
+cd frontend
+npm install
+npm run build          # outputs frontend/dist
+cd ..
+
 python -m uvicorn demo_server:app --host 0.0.0.0 --port 8000
 ```
+
+For frontend development with hot reload, run `npm run dev` in `frontend/`
+(Vite proxies `/api` to `http://localhost:8000`) while the backend runs.
 
 Open <http://localhost:8000>. On first request the server seeds a deterministic
 demo scenario into CockroachDB (if empty):
 
 - **B1** — `"Latency began after deployment 742."` (active)
-- **D1** — `"Rollback deployment 742."` depends on B1 (proposed)
+- **D1** — `"Rollback deployment 742."` depends on B1 (approved)
 - **A1** — pending action for D1
 
 ### Example incident
