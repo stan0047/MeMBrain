@@ -1,0 +1,50 @@
+:root {
+  --background: #f7f7f8;
+  --surface: #ffffff;
+  --surface-elevated: #ffffff;
+  --border: #e6e6ea;
+  --border-strong: #d4d4dc;
+  --text: #17171c;
+  --text-secondary: #6b6b76;
+  --text-faint: #9a9aa5;
+  --accent: #2563eb;
+  --accent-soft: #eff4ff;
+  --success: #16a34a;
+  --success-soft: #eefaf1;
+  --warning: #d97706;
+  --warning-soft: #fdf6ec;
+  --danger: #dc2626;
+  --danger-soft: #fdefef;
+  --supersession: #7c3aed;
+  --supersession-soft: #f3eefd;
+  --shadow: 0 1px 2px rgba(23, 23, 28, 0.06), 0 4px 16px rgba(23, 23, 28, 0.06);
+  --shadow-lift: 0 2px 4px rgba(23, 23, 28, 0.08), 0 12px 32px rgba(23, 23, 28, 0.12);
+  --radius: 12px;
+  --radius-sm: 8px;
+  --radius-full: 999px;
+  --font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', monospace;
+}
+
+[data-theme='dark'] {
+  --background: #0e0e12;
+  --surface: #16161c;
+  --surface-elevated: #1c1c24;
+  --border: #26262f;
+  --border-strong: #34343f;
+  --text: #ececf2;
+  --text-secondary: #a2a2b0;
+  --text-faint: #70707e;
+  --accent: #6ea2ff;
+  --accent-soft: #16233f;
+  --success: #4ade80;
+  --success-soft: #12291a;
+  --warning: #fbbf24;
+  --warning-soft: #2b2210;
+  --danger: #f87171;
+  --danger-soft: #301717;
+  --supersession: #b39af7;
+  --supersession-soft: #241d3a;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 16px rgba(0, 0, 0, 0.35);
+  --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.5);
+}

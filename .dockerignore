@@ -1,0 +1,15 @@
+.env
+.env.*
+.git
+.gitignore
+Dockerfile
+.dockerignore
+tests/
+*.md
+TASK_*_REPORT.md
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+frontend/node_modules/
+frontend/dist/assets/*.map
