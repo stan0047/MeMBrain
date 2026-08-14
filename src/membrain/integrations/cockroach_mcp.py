@@ -13,12 +13,16 @@ Architecture contract (see README "CockroachDB Agent Integration"):
 - The normal application/kernel path (psycopg + CockroachDB transactions)
   remains authoritative for mutations.
 - Read-only safety is enforced in two layers:
-    1. A least-privilege CockroachDB Cloud service account scoped with the
-       ``mcp:read`` Cloud RBAC permission (primary control).
-    2. Application-side defense-in-depth in :meth:`CockroachMCPClient.call_tool`
+    1. Application-side defense-in-depth in :meth:`CockroachMCPClient.call_tool`
        that rejects write tools (create_database/create_table/insert_rows) and
        rejects mutation-style SQL (INSERT/UPDATE/DELETE/UPSERT/DDL) before any
        request is sent. We never rely on prompt instructions to prevent writes.
+       (Note: for API-key connections the CockroachDB Cloud platform requires
+       the service account to hold Cluster Admin/Cluster Operator; ``mcp:read``
+       is an OAuth scope for interactive browser flows, not a Cloud RBAC role.
+       Application-side rejection of write tools is the authoritative control.)
+    2. The Managed MCP server enforces Cloud RBAC and denies write consent
+       unless explicitly granted (server-side guardrail).
 
 Credentials are read from the environment (``COCKROACHDB_MCP_API_KEY``) and
 are never logged, committed, returned by any API, or exposed to the frontend.

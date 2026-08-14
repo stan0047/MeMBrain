@@ -6,7 +6,13 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-memBrain is an experimental open-source system for maintaining a **shared, evolving world model across autonomous agents**.
+[**🌐 Live demo**](http://membrain-demo-alb-1734428289.us-east-1.elb.amazonaws.com) ·
+[**GitHub repository**](https://github.com/stan0047/MeMBrain) ·
+[**Technical design**](docs/technical-design.md)
+
+memBrain is a distributed consistency layer for the **beliefs, decisions, and
+actions of autonomous agents**. It maintains a **shared, evolving world model**
+that stays safe when the world changes.
 
 Most agent memory systems answer:
 
@@ -15,6 +21,11 @@ Most agent memory systems answer:
 memBrain asks:
 
 > **What should the agent still believe when other agents discover that reality has changed?**
+
+The live demo is a fully working system: it runs against a real CockroachDB
+Cloud cluster and real model providers (Voyage AI embeddings + Amazon Bedrock
+GLM 4.7). Nothing in the demo is simulated. You can run an incident in under
+two minutes — see the [Quick demo flow](#quick-demo-flow-under-2-minutes).
 
 ## The Problem
 
@@ -65,7 +76,7 @@ memBrain explicitly tracks:
 
 > **When reality changes, stale decisions must not silently remain actionable.**
 
-## Counterfactual Blast Radius
+## Counterfactual Blast Radius (why it matters)
 
 A belief can be a prerequisite for many decisions.
 
@@ -153,36 +164,63 @@ Supersession changes which generation currently carries a claim; it never transf
 
 ## Why CockroachDB?
 
-CockroachDB is the canonical state layer.
+CockroachDB is the canonical state layer — the single source of truth that keeps
+every agent's memory consistent. Three CockroachDB capabilities are essential
+to the design:
 
-### Transactions
-
-Belief revision can involve evidence, belief state, revision history, and dependent decisions. These changes need a coherent transaction boundary.
-
-### Vector Indexing
-
-New evidence needs to discover semantically related beliefs. memBrain uses CockroachDB vector indexing for candidate retrieval without a separate vector database.
-
-### Managed MCP Server
-
-Agents interact with CockroachDB through the Managed MCP Server.
-
-For consistency-critical multi-statement operations, memBrain uses explicit SQL transactions against the same CockroachDB cluster.
+1. **Distributed Vector Indexing** — beliefs carry `VECTOR(1024)` embeddings
+   with a cosine vector index (`vector_cosine_ops`). New evidence finds
+   semantically related beliefs with a distributed SQL `<=>` cosine query, no
+   separate vector database.
+2. **Transactional memory** — belief revision, decision invalidation, and
+   action guards run in **real CockroachDB transactions** (serializable,
+   SQLSTATE 40001 retried from fresh canonical state). This is what makes the
+   core invariant provable: *a revised belief never leaves a stale dependent
+   decision silently actionable*.
+3. **Managed MCP Server** — the agent observes the live canonical state
+   through the official CockroachDB Cloud Managed MCP server
+   (`https://cockroachlabs.cloud/mcp`), read-only, without a second connection.
 
 ## Why AWS?
 
-| AWS service | Role |
+| AWS service | Role in this project |
 |---|---|
-| Amazon Bedrock | Contradiction reasoning and embeddings |
-| AWS Lambda / Amazon ECS | Agent execution |
+| **Amazon ECS / Fargate** | Runs the FastAPI demo server + React frontend as a managed container (public ALB fronting it) |
+| **Amazon Bedrock (Mantle)** | Contradiction reasoning — GLM 4.7 (`zai.glm-4.7`) judges whether evidence contradicts a belief |
+| **AWS Systems Manager (SSM)** | Stores the MCP service-account API key as a SecureString and injects it at container start |
+
+Voyage AI provides the embedding provider (external service, presented as such).
 
 The architecture deliberately separates compute from memory:
 
 ```mermaid
 flowchart LR
-    C["Ephemeral Agent Compute"] --> M["memBrain"]
+    C["Ephemeral Agent Compute (ECS/Fargate)"] --> M["memBrain"]
     M --> DB["Durable CockroachDB State"]
 ```
+
+## Quick demo flow (under 2 minutes)
+
+Open the [live demo](http://membrain-demo-alb-1734428289.us-east-1.elb.amazonaws.com).
+The memory is seeded with:
+
+- **B1** — `"Latency began after deployment 742."` — **ACTIVE** (0.85)
+- **D1** — `"Rollback deployment 742."` — **APPROVED**, depends on B1
+- **A1** — pending action for D1
+
+1. **Incident →** type `Latency began before deployment 742 was deployed.`
+   (or click **Use example**) → **Analyze Incident**.
+2. Watch the pipeline run for real: Voyage embedding → CockroachDB vector
+   retrieval → Bedrock GLM 4.7 reasoning → **B1 REVISED** → **D1 INVALID** →
+   blast radius identifies D1/A1 → **A1 BLOCKED** → MCP read-only inspection
+   confirms the database state.
+3. **Then** enter supporting evidence (e.g. *"Post-incident review confirms
+   latency began after deployment 742."*) → **Submit supporting evidence**.
+4. Watch **B2 ACTIVE** supersede B1 — B1 stays historical/REVISED, **D1 stays
+   INVALID**, **A1 stays BLOCKED**, and dependencies are **not** transferred.
+   MCP confirms this state.
+
+Every stage is shown in the UI with the real, live result of the step.
 
 ## A Different Kind of Memory
 
@@ -208,25 +246,31 @@ A successor can reconstruct beliefs, evidence, revisions, dependencies, and unre
 
 ```mermaid
 flowchart TD
-    subgraph AWS["AWS"]
-        W["Agent Worker"]
-        BR["Amazon Bedrock"]
+    U["User / Judge"] -->|HTTPS| ALB["AWS ALB"]
+    subgraph AWS["AWS (us-east-1)"]
+        ALB --> ECS["Amazon ECS / Fargate<br/>FastAPI + React/Vite"]
+        ECS --> SSM["AWS SSM<br/>SecureString: MCP API key"]
+        ECS --> BR["Amazon Bedrock Mantle<br/>GLM 4.7 reasoning"]
+        ECS --> VG["Voyage AI<br/>embeddings (external)"]
     end
 
     subgraph CRDB["CockroachDB Cloud"]
-        MCP["Managed MCP Server"]
-        SQL["Direct SQL Transaction Layer"]
-        DB["Canonical memBrain State"]
-        V["Distributed Vector Index"]
+        MCP["Managed MCP Server<br/>(read-only inspection)"]
+        DB["Canonical memBrain State<br/>beliefs · evidence · revisions<br/>decisions · dependencies · actions"]
+        V["Distributed Vector Index<br/>VECTOR(1024) cosine"]
     end
 
-    W --> BR
-    W -->|Agent-facing access| MCP
-    W -->|Consistency-critical TX| SQL
+    ECS -->|consistency-critical SQL transactions| DB
+    ECS -->|vector candidate retrieval| V
+    ECS -->|read-only SELECT via MCP| MCP
     MCP --> DB
-    SQL --> DB
-    DB --> V
 ```
+
+The diagram deliberately shows the split: **MCP performs read-only inspection
+only** (dashed, read-only tool calls like `select_query`). Every mutation —
+belief revision, decision invalidation, action guards — flows through the
+transactional consistency kernel via parameterized SQL in real CockroachDB
+transactions. MCP never writes.
 
 ## MVP
 
@@ -255,41 +299,57 @@ The MVP intentionally excludes:
 
 ## Current Status
 
-> 🚧 **Early development / hackathon prototype**
-
-The repository currently contains the project concept and technical design. Implementation status will be updated as components become functional.
+> ✅ **Working end-to-end and deployed publicly.** This is a fully functional
+> implementation, not a prototype or a design doc. The live demo runs against a
+> real CockroachDB Cloud cluster with real providers (Voyage AI + Amazon
+> Bedrock GLM 4.7). Nothing is simulated.
 
 | Component | Status |
 |---|---|
-| Project concept | ✅ |
-| Technical design | ✅ |
-| Repository foundation | ✅ |
-| CockroachDB schema | ✅ |
-| Transaction layer | ✅ |
-| Vector retrieval | ✅ |
-| Bedrock reasoning | ✅ |
-| Contradiction pipeline | ✅ |
-| Evidence processing orchestration | ✅ |
-| Concurrency test | ✅ |
-| Blast Radius UI | ✅ |
-| Agent reincarnation demo | ✅ |
-| Agentic incident response workflow | ✅ |
-| Public AWS deployment (ECS + ALB) | ✅ |
+| CockroachDB schema (beliefs / evidence / revisions / decisions / dependencies / actions) | ✅ |
+| Transactional consistency kernel (SAVEPOINT retry on 40001) | ✅ |
+| Distributed vector index + semantic retrieval (`VECTOR(1024)`, cosine) | ✅ |
+| Voyage AI embedding provider | ✅ |
+| Bedrock Mantle reasoning (GLM 4.7) | ✅ |
+| Contradiction pipeline & evidence processing orchestration | ✅ |
+| Agentic incident response workflow (`analyze_incident`) | ✅ |
+| Counterfactual blast radius + supersession lineage (read-only) | ✅ |
+| Action execution safety guard | ✅ |
+| Golden concurrency test | ✅ |
+| CockroachDB Managed MCP read-only inspection | ✅ |
+| React + Vite demo UI (Hero / Memory Map / Incident / Blast Radius / System) | ✅ |
+| Public AWS deployment (ECS Fargate + ALB + SSM secrets) | ✅ |
+| Test suite (frontend + backend + MCP live integration) | ✅ |
 
 ## Repository Structure
 
 ```text
 memBrain/
-├── README.md
-├── AGENTS.md
+├── README.md              ← this file (judge-oriented overview + requirements matrix)
+├── AGENTS.md              ← engineering rules & architecture guardrails
 ├── LICENSE
+├── demo_server.py         ← FastAPI demo server (public API + serves built frontend)
+├── Dockerfile             ← ECS/Fargate container image
 ├── docs/
 │   ├── project-concept.md
 │   └── technical-design.md
-├── reference/
-│   ├── MEMBRANE_Project_Concept_v2.pdf
-│   └── MEMBRANE_Technical_Design.pdf
-└── .gitignore
+├── migrations/            ← CockroachDB schema (SQL)
+├── frontend/              ← React + Vite demo UI
+│   └── src/
+│       ├── views/         ← Hero, MemoryMap, Incident, BlastRadius, System
+│       └── lib/           ← api client, graph, formatting
+├── src/membrain/
+│   ├── db/                ← connection, migrations, consistency kernel
+│   ├── decisions/         ← blast radius, supersession, dependency API
+│   ├── actions/           ← action execution guard
+│   ├── retrieval/         ← semantic retrieval (vector search)
+│   ├── reasoning/         ← Bedrock Mantle GLM 4.7 client
+│   ├── embeddings/        ← provider abstraction (Voyage / Titan)
+│   ├── processing/        ← contradiction pipeline kernel
+│   ├── pipeline/          ← evidence orchestration
+│   ├── agent/             ← incident response workflow (analyze_incident)
+│   └── integrations/      ← CockroachDB Managed MCP client
+└── tests/                 ← unit + live integration + concurrency tests
 ```
 
 ## Documentation
@@ -805,6 +865,25 @@ Failed guard checks raise explicit domain errors (`DecisionNotApprovedError`,
 `ActionAlreadyExecutedError`, `ActionNotPendingError`, ...) and the transaction
 rolls back, leaving the action `pending` with no partial state.
 
+## Failure Story & Graceful Degradation
+
+memBrain does not hide failures. Every integration point degrades **explicitly
+and honestly**, and the demo UI surfaces the state. Nothing is fabricated when a
+provider is unavailable.
+
+| Scenario | What happens | Where it is visible |
+|---|---|---|
+| **Embedding provider unavailable** | Incident analysis raises `IncidentRetrievalError` (with the original error preserved). Demo seeding fails fast with a clear message rather than inserting fake vectors. | `/api/status` shows `embeddings.configured: false` + detail; incident returns a typed error |
+| **Bedrock unavailable** | Reasoning failures raise `IncidentReasoningError`. The incident is not "silently converted into no relevant beliefs." | `/api/status` shows `reasoning.configured: false` + detail |
+| **MCP unavailable** | `_inspect_belief_via_mcp` catches connection/config errors and returns `McpInspectionResult(available=False, unavailable_reason=...)`. The incident still completes; the MCP stage says "inspection unavailable" with the reason. | Incident "MCP inspection" stage; `/api/mcp/status` shows `connected: false` + detail |
+| **Stale action attempted** | `execute_action()` re-checks canonical state in one transaction and raises `DecisionNotApprovedError` / `DependencyBeliefNotActiveError`; the action stays `pending`. | Incident "Action safety" stage; `POST /api/actions/{id}/execute` returns `BLOCKED` |
+| **Transaction conflict (SQLSTATE 40001)** | CockroachDB serialization failures are retried from **fresh canonical state** using the client-side SAVEPOINT protocol; the complete transaction restarts (never reuses stale state). | `src/membrain/db/consistency.py`; `tests/test_consistency_live.py` (concurrency + retry tests) |
+
+The error model is typed (`IncidentValidationError`, `IncidentRetrievalError`,
+`IncidentReasoningError`, `IncidentConsistencyError`,
+`IncidentDecisionLookupError`, `IncidentActionSafetyError`), and the original
+domain error is preserved on the raised exception.
+
 ## Live Demo
 
 The demo is a small HTTP API plus a polished React + Vite single-page app that
@@ -822,7 +901,7 @@ The app has five views:
 |---|---|
 | **Hero** | Landing with live health, embedding, and reasoning status |
 | **Memory Map** | Interactive SVG graph of beliefs / evidence / decisions / actions with supports, contradicts, depends-on, and supersedes edges; click any node for its full record |
-| **Incident** | Submit evidence → watch the 6-stage pipeline (retrieval → semantic match → reasoning → belief update → decision impact → action safety), then establish a new superseding generation |
+| **Incident** | Submit evidence → watch the 7-stage pipeline (retrieval → semantic match → reasoning → belief update → decision impact → action safety → MCP inspection), then establish a new superseding generation |
 | **Blast Radius** | Counterfactual impact tree + lifecycle timeline for any belief, across its full supersession lineage |
 | **System** | Live CockroachDB table inventory and the vector-search / transactional-memory pipeline |
 
@@ -1022,13 +1101,19 @@ Three CockroachDB capabilities work together:
 
 Read-only safety is enforced in two layers:
 
-- A **least-privilege service account** scoped with the `mcp:read` Cloud RBAC
-  permission (the primary control).
 - **Application-side defense-in-depth** in `CockroachMCPClient.call_tool()`:
   write tools (`create_database`, `create_table`, `insert_rows`) and
   mutation-style SQL (`INSERT`/`UPDATE`/`DELETE`/`UPSERT`/DDL) are rejected
   before any request is sent. The application never relies on prompt
   instructions to prevent writes.
+- **Managed-server read-only enforcement** — the Managed MCP server itself
+  enforces Cloud RBAC and denies write consent unless explicitly granted. For
+  API-key connections the CockroachDB Cloud platform **requires** the service
+  account to hold the **Cluster Admin or Cluster Operator** role (this is the
+  minimum for the Managed MCP server to list and read the cluster; `mcp:read`
+  is an *OAuth scope* for interactive browser flows, not a Cloud RBAC role).
+  The application therefore treats application-side rejection of write tools as
+  the authoritative read-only control.
 
 MCP availability is optional: if `COCKROACHDB_MCP_API_KEY` is absent or the
 connection fails, incident analysis degrades gracefully and the result
@@ -1044,38 +1129,50 @@ COCKROACHDB_MCP_ENDPOINT=https://cockroachlabs.cloud/mcp
 COCKROACHDB_MCP_DATABASE=defaultdb
 ```
 
-The service account must be granted the **Cluster Operator** (or Cluster Admin)
-role on the target cluster so the Managed MCP server can list and read the
-cluster's databases. The ccloud CLI and Agent Skills are not part of this
-integration.
+The ccloud CLI and Agent Skills are not part of this integration.
 
-## Hackathon Requirement Check
+## Requirements Matrix
 
-CockroachDB technologies in use:
+Every requirement below is implemented and demonstrable in the live demo. Each
+row links to the exact component and shows where the behavior is visible.
 
-1. **CockroachDB Distributed Vector Indexing** — Voyage embeddings are stored
-   in `VECTOR(1024)` columns and queried with CockroachDB's vector index and
-   cosine-distance operator for semantic retrieval.
-2. **CockroachDB Cloud** — persistent transactional memory and distributed SQL
-   system of record for beliefs, evidence, revisions, decisions, dependencies,
-   and actions.
-3. **CockroachDB Managed MCP Server** — read-only agent inspection of the
-   canonical memory state through the official CockroachDB Cloud Managed MCP
-   server (see "CockroachDB Agent Integration" below).
+### CockroachDB technologies
+
+| # | Requirement | Implementation | Component location | Live-demo evidence |
+|---|---|---|---|---|
+| 1 | **CockroachDB Distributed Vector Indexing** | Voyage embeddings stored in `VECTOR(1024)` columns; cosine vector index `idx_beliefs_embedding_cosine` (`vector_cosine_ops`) powers the `<=>` similarity query. Vector search is candidate retrieval only — never truth. | `migrations/001_initial_schema.sql` (vector index); `src/membrain/retrieval/retriever.py`; `src/membrain/db/migrations.py` | Incident stage 1–2: "1 candidate belief(s) retrieved via semantic search" with real similarity; System view shows "VECTOR(1024) + cosine vector index" |
+| 2 | **CockroachDB Cloud (persistent transactional memory)** | CockroachDB is the canonical system of record. Beliefs, evidence, revision history, decisions, dependencies, actions live in distributed SQL tables; all mutations run in real transactions (SAVEPOINT retry on 40001). | `migrations/*.sql`; `src/membrain/db/consistency.py`; `src/membrain/decisions/api.py`; `src/membrain/actions/api.py` | System view "Transactional Memory" + live table counts; Memory Map reads live state |
+| 3 | **CockroachDB Managed MCP Server** | Agent observes canonical state through the official Managed MCP server (`https://cockroachlabs.cloud/mcp`), read-only, via the official `mcp` SDK. `select_query` confirms belief/decision/action status. | `src/membrain/integrations/cockroach_mcp.py`; wired into `src/membrain/agent/incident.py` (`_inspect_belief_via_mcp`) | Incident "MCP inspection" stage: "Belief B1 is revised (live CockroachDB state via MCP)… Decision D1 is invalid… Action A1 is pending. via select_query"; `/api/mcp/status` shows connected + read-only |
+
+### AWS technologies
+
+| # | Requirement | Implementation | Component location | Live-demo evidence |
+|---|---|---|---|---|
+| 4 | **Amazon ECS / Fargate** | The demo runs as a Fargate task behind an internet-facing ALB; ECR hosts the image; SSM injects secrets. | `Dockerfile`; ECS service `membrain-demo` (task-def `membrain-demo:2`, 0.25 vCPU / 0.5 GB); ALB `membrain-demo-alb-1734428289…`; ECR repo `membrain-demo` | The demo is reachable at the public ALB URL; `/api/health` reports `status: ok` |
+| 5 | **Amazon Bedrock (Mantle)** | GLM 4.7 (`zai.glm-4.7`) judges whether evidence contradicts a belief, with structured JSON validation and `temperature=0.0`. | `src/membrain/reasoning/bedrock.py` | Incident stage 3 "Reasoning" shows the real judgment ("Confirmed contradiction…") |
+| 6 | **AWS Systems Manager** | MCP service-account API key stored as SecureString `/membrain-demo/COCKROACHDB_MCP_API_KEY` and injected via `valueFrom` in the ECS task definition. | ECS task-def `membrain-demo:2` (`secrets` block) | `/api/mcp/status` reports `configured: true, connected: true` |
+
+### Capability / behavior matrix
+
+| # | Requirement | Implementation | Component location | Live-demo evidence |
+|---|---|---|---|---|
+| 7 | **Persistent transactional memory** | Beliefs/evidence/revisions/decisions/dependencies/actions persist in CockroachDB; revision, invalidation, and guards are single transactions. | `src/membrain/db/consistency.py`; `migrations/*.sql` | System view live row counts; reload the page and the memory persists |
+| 8 | **Semantic retrieval** | Voyage `voyage-4-lite` → 1024-dim embedding → CockroachDB cosine `<=>` retrieval. | `src/membrain/embeddings/providers.py`; `src/membrain/retrieval/retriever.py` | Incident stage 1–2; System view "Vector search pipeline" |
+| 9 | **Agent reasoning** | Bedrock GLM 4.7 evaluates each candidate belief against the evidence; only a confirmed contradiction triggers revision (no hard-coded judgments). | `src/membrain/reasoning/bedrock.py`; `src/membrain/agent/incident.py` | Incident stage 3 shows the actual model reasoning |
+| 10 | **Safe action execution** | `execute_action()` is a transactional guard: only a `pending` action for an `approved` decision with all `active` dependency beliefs may execute. | `src/membrain/actions/api.py`; `src/membrain/agent/incident.py` | Incident "Action safety" stage: "Action blocked: Decision … is not approved"; `POST /api/actions/{id}/execute` returns BLOCKED |
+| 11 | **Lifecycle / supersession** | `revise_belief()` (active→revised) and `establish_belief_generation()` (new active generation supersedes a revised belief; revised belief is never reactivated). | `src/membrain/db/consistency.py`; `src/membrain/agent/incident.py` | Supporting-evidence flow: "B2 supersedes B1", B1 stays REVISED, D1 stays INVALID, A1 stays BLOCKED |
+| 12 | **Blast radius** | `get_belief_blast_radius()` — read-only, lifecycle-aware counterfactual query returning the full supersession lineage + affected decisions tagged with their own `relevant_belief_id`. | `src/membrain/decisions/api.py` | Blast Radius view; Incident "Decision impact" stage: "1 dependent decision(s) impacted: invalid" |
+| 13 | **MCP read-only inspection** | `CockroachMCPClient` rejects write tools and mutation SQL (defense-in-depth) and performs read-only `select_query` inspections. | `src/membrain/integrations/cockroach_mcp.py` (`call_tool`, `inspect_belief_dependencies`) | Incident "MCP inspection" stage shows the live read-only observation and the tool used (`select_query`) |
 
 The ccloud CLI and Agent Skills are **not** integrated in this repository and
 are **not** claimed here.
 
-AWS:
-
-1. **Amazon Bedrock** — GLM 4.7 contradiction reasoning (Bedrock Mantle).
-
-Voyage is an external embedding service, not an AWS service, and is presented
+Voyage AI is an external embedding service, not an AWS service, and is presented
 as such.
 
-memBrain is being developed for the **CockroachDB × AWS Hackathon — Build with Agentic Memory**.
-
-The project uses CockroachDB as its persistent memory substrate and AWS for agent reasoning/execution.
+This project is built for the **CockroachDB × AWS Hackathon — Build with Agentic
+Memory**, using CockroachDB as the persistent memory substrate and AWS for agent
+reasoning/execution.
 
 ## License
 
