@@ -24,22 +24,24 @@ MeMBrain treats this as a **consistency problem**. When evidence contradicts a b
 
 ```
 ACTIVE belief (0.85)
-        │
-        ��
+|
 Contradictory evidence arrives
-        │
-        ��
-REVISED belief (0.15) ──�� Dependent decision INVALID ──�� Dependent action BLOCKED
-        │
-        ��
+|
+REVISED belief (0.15)
+|
+| Dependent decision INVALID
+| Dependent action BLOCKED
+|
 Supporting evidence arrives (new generation)
-        │
-        ��
-New ACTIVE belief (0.85) supersedes revised belief
-        │
-        ├─�� Revised belief stays REVISED (historical)
-        ├─�� Old decisions stay INVALID
-        └─�� Dependencies do NOT transfer
+|
+NEW ACTIVE belief (0.85) supersedes revised belief
+|
+Old belief remains REVISED (historical)
+|
+Old decision remains INVALID
+|
+Dependencies do NOT transfer
+```
 ```
 
 A revised belief is **never resurrected**. A new active generation supersedes it — the old belief, its evidence, and the invalidated decisions all remain auditable.
@@ -183,7 +185,7 @@ memBrain/
 │   └── technical-design.md
 ├── migrations/            ← CockroachDB schema (SQL)
 ├── frontend/              ← React + Vite demo UI
-��── src/membrain/
+├── src/membrain/
     ├── db/                ← connection, migrations, consistency kernel
     ├── decisions/         ← blast radius, supersession, dependency API
     ├── actions/           ← action execution guard
