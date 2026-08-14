@@ -37,28 +37,25 @@ def test_migration_has_required_tables():
         assert f"CREATE TABLE {table}" in sql, f"Missing CREATE TABLE {table}"
 
 
-def test_decision_reconsiderations_migration_exists():
-    """Test that the decision reconsiderations migration exists."""
+def test_belief_supersession_migration_exists():
+    """Test that the belief supersession migration exists."""
     migration_path = os.path.join(
-        os.path.dirname(__file__), "..", "migrations", "002_decision_reconsiderations.sql"
+        os.path.dirname(__file__), "..", "migrations", "002_belief_supersession.sql"
     )
-    assert os.path.exists(migration_path), "Migration file 002_decision_reconsiderations.sql not found"
+    assert os.path.exists(migration_path), "Migration file 002_belief_supersession.sql not found"
 
 
-def test_decision_reconsiderations_schema():
-    """Test that decision reconsiderations preserve explicit review state."""
+def test_belief_supersession_schema():
+    """Test that belief supersession records explicit generation lineage."""
     migration_path = os.path.join(
-        os.path.dirname(__file__), "..", "migrations", "002_decision_reconsiderations.sql"
+        os.path.dirname(__file__), "..", "migrations", "002_belief_supersession.sql"
     )
 
     with open(migration_path, 'r') as f:
         sql = f.read()
 
-    assert "CREATE TABLE decision_reconsiderations" in sql
-    assert "decision_id UUID NOT NULL REFERENCES decisions (id) ON DELETE RESTRICT" in sql
-    assert "belief_id UUID NOT NULL REFERENCES beliefs (id) ON DELETE RESTRICT" in sql
-    assert "revision_id UUID NOT NULL REFERENCES belief_revisions (id) ON DELETE RESTRICT" in sql
-    assert "status IN ('open', 'resolved')" in sql
+    assert "ALTER TABLE beliefs ADD COLUMN supersedes_belief_id UUID REFERENCES beliefs (id) ON DELETE RESTRICT" in sql
+    assert "CREATE INDEX idx_beliefs_supersedes_belief_id ON beliefs (supersedes_belief_id)" in sql
 
 
 def test_beliefs_table_has_vector_column():

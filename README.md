@@ -82,6 +82,19 @@ When B17 is revised, memBrain identifies the downstream state affected by that c
 
 The MVP uses explicit dependencies so the behavior is deterministic and auditable.
 
+## Belief Lifecycle
+
+A belief is either `active` or `revised`, with exactly two transitions:
+
+| Transition | From | To | Trigger |
+|---|---|---|---|
+| Revision | active | revised | Confirmed contradiction (deterministic `0.85 -> 0.15`) |
+| Establishment | revised | active | A new generation supersedes the revised one |
+
+A revised belief is never resurrected. When the underlying claim is re-established, memBrain inserts a **new** active belief that supersedes the old one; the revised belief stays `revised` and both its evidence and the re-affirming evidence remain auditable. Decisions invalidated by the revision stay `invalid` until an explicit approval operation re-binds them to the new active belief.
+
+Establishment is exposed as `establish_belief_generation()` in the consistency kernel: it inserts the new `active` generation (confidence `0.85`) with `supersedes_belief_id` pointing at the revised belief, attaches the supporting evidence to the new generation, and leaves all decisions/actions untouched. `revise_belief()` refuses any `revised -> active` transition.
+
 ## Decision Dependency Graph
 
 memBrain tracks explicit belief-to-decision relationships through a `dependencies` table using a composite primary key `(belief_id, decision_id)`. Each link represents a direct dependency: a proposed or approved decision relies on a canonical belief.
@@ -105,7 +118,8 @@ The `membrain.decisions` package provides domain-level operations:
 - `invalidate_decision()`
 - `create_dependency()` — validates both belief and decision exist; prevents duplicates via composite PK
 - `get_decision_dependencies()` / `get_dependent_decisions()`
-- `get_belief_blast_radius()` — read-only counterfactual query
+- `get_belief_blast_radius()` — read-only lifecycle-aware counterfactual query (returns a `BlastRadiusReport`)
+- `get_superseding_generations()` — read-only belief-generation lineage query
 
 ### Approval Invariant
 
@@ -117,14 +131,25 @@ This invariant is enforced transactionally inside the consistency layer. When `r
 
 When a belief changes, memBrain can inspect affected decisions without mutating state.
 
-The blast-radius API (`get_belief_blast_radius`) distinguishes:
+The blast-radius API (`get_belief_blast_radius`) is lifecycle-aware: for a historical/revised belief it returns a `BlastRadiusReport` exposing the belief's full supersession lineage (all generations, never a single canonical one) alongside the affected decisions. Each decision carries its own `relevant_belief_id`, so B1's dependents stay tagged with B1 and a superseding generation's dependents are reported independently — dependencies are never transferred or merged.
+
+The report distinguishes:
 
 - `approved` decisions — immediately operationally affected (`is_operationally_affected = True`)
 - `proposed` decisions — logically affected but not currently actionable
 - `invalid` decisions — already invalid; preserved as historical status (`is_historically_affected = True`)
 - `executed` decisions — historical; not undoable (`is_executed = True`)
 
-The operation is safe to run repeatedly and uses only parameterized SQL against existing indexes (`idx_dependencies_belief_id`, `idx_decisions_status`).
+The operation is safe to run repeatedly (idempotent, read-only) and uses only parameterized SQL against existing indexes (`idx_dependencies_belief_id`, `idx_decisions_status`).
+
+### Two graphs stay distinct
+
+Revisions and supersession form a **belief-generation graph** (`beliefs.supersedes_belief_id`), which is separate from the **decision blast radius** graph (`dependencies`).
+
+- `get_belief_blast_radius(B1)` answers *"what decisions across B1's full supersession lineage depend on it?"* — returns a `BlastRadiusReport` exposing every superseding generation (`superseding_generations`) plus the affected decisions (`dependents`), each tagged with its own `relevant_belief_id`. B1's historical blast radius stays attached to B1, even after B1 is revised; dependencies are never transferred to B2/B3.
+- `get_superseding_generations(B1)` answers *"what new generation(s) replaced B1?"* — every belief whose `supersedes_belief_id` points at B1, ordered by `created_at` (stable tie-breaker on belief id).
+
+Supersession changes which generation currently carries a claim; it never transfers, mutates, or reinterprets B1's decision dependencies. Both queries are strictly read-only (parameterized `SELECT` only, no DML).
 
 ## Why CockroachDB?
 
@@ -248,6 +273,7 @@ The repository currently contains the project concept and technical design. Impl
 | Concurrency test | ✅ |
 | Blast Radius UI | Planned |
 | Agent reincarnation demo | Planned |
+| Agentic incident response workflow | ✅ |
 
 ## Repository Structure
 
@@ -368,14 +394,19 @@ For this project's AWS account and selected GLM 4.7 configuration, Mantle is the
 
 memBrain uses a provider abstraction for embeddings. The expected embedding dimension is **1024**, matching the CockroachDB `VECTOR(1024)` schema.
 
-- **Planned production provider**: Amazon Titan Text Embeddings V2 (`amazon.titan-embed-text-v2:0`) via Bedrock Runtime
-- **Current status**: Bedrock Runtime is **unavailable** for this AWS account — all `InvokeModel` calls return `ValidationException: Operation not allowed` despite `entitlementAvailability: AVAILABLE` and correct IAM permissions. An AWS Account & Billing support case has been opened.
+- **Production provider**: Voyage AI (`voyage-4-lite`) via the `voyageai` SDK, producing 1024-dimensional embeddings. Select it with `EMBEDDING_PROVIDER=voyage` and a `VOYAGE_API_KEY`.
+- **Alternative provider**: Amazon Titan Text Embeddings V2 (`amazon.titan-embed-text-v2:0`) via Bedrock Runtime. Bedrock Runtime is currently **unavailable** for this AWS account — all `InvokeModel` calls return `ValidationException: Operation not allowed` despite `entitlementAvailability: AVAILABLE` and correct IAM permissions. An AWS Account & Billing support case has been opened.
 - **Mantle**: Does not provide embedding models — the Mantle model catalog contains only chat/completion LLMs.
-- **No fallback**: No fake, random, or external (e.g., OpenRouter) embedding providers are used.
-- **Activation**: Once AWS Runtime access is restored, the Titan provider can be activated without redesigning the rest of the system.
+- **No fake vectors**: No random, OpenRouter, or OpenAI-embedding fallback providers are used.
 
 Configuration via environment variables:
 ```bash
+# Voyage AI (production embedding provider)
+export EMBEDDING_PROVIDER=voyage
+export VOYAGE_API_KEY=pa-...
+export VOYAGE_EMBEDDING_MODEL_ID=voyage-4-lite
+
+# Titan (alternative, Bedrock Runtime currently unavailable)
 export EMBEDDING_PROVIDER=titan
 export BEDROCK_EMBEDDING_MODEL_ID=amazon.titan-embed-text-v2:0
 export AWS_REGION=us-east-1
@@ -386,9 +417,8 @@ Usage:
 from membrain.embeddings import create_embedding_provider
 
 provider = create_embedding_provider()
-# When Runtime is available:
-# result = provider.embed("Deploy 742 caused the outage.")
-# print(f"Dimension: {result.dimension}")  # 1024
+result = provider.embed("Deploy 742 caused the outage.")
+print(f"Dimension: {result.dimension}")  # 1024
 ```
 
 The provider interface (`EmbeddingProvider`) makes it possible for application code to call `provider.embed(text)` without knowing the underlying implementation.
@@ -431,7 +461,7 @@ for candidate in candidates:
 
 ### Current status
 
-> ⚠️ **Live semantic retrieval requires a working embedding provider**. The Titan V2 provider currently raises `EmbeddingProviderUnavailableError` because Bedrock Runtime is blocked at the AWS account level. Unit tests pass with mocked providers. Integration tests against real CockroachDB are skipped when embeddings are unavailable.
+> ⚠️ **Live semantic retrieval requires a working embedding provider**. The Titan V2 provider raises `EmbeddingProviderUnavailableError` because Bedrock Runtime is blocked at the AWS account level. With `EMBEDDING_PROVIDER=voyage` and a valid `VOYAGE_API_KEY`, live retrieval works via Voyage AI. Unit tests pass with mocked providers. Integration tests against real CockroachDB are skipped when embeddings are unavailable.
 
 ## Evidence Contradiction Pipeline
 
@@ -572,6 +602,207 @@ elif result.outcome == ProcessingOutcome.NO_CONTRADICTION:
 elif result.outcome == ProcessingOutcome.REVIEW_REQUIRED:
     print(f"Ambiguous contradiction selection: {result.error_message}")
 ```
+
+## Agentic Incident Response
+
+The `membrain.agent` package is the first **application layer** built on top of
+the memory primitives: it turns raw incident evidence into one coherent,
+structured analysis that revises beliefs, invalidates stale decisions, and
+proves the resulting action is blocked — all through the existing consistency
+kernel.
+
+### What an incident is
+
+An incident is an external observation delivered to the agent — for example a
+monitoring alert such as *"Latency began before Deploy 742 was deployed."*
+memBrain treats it as **new evidence** against its persistent world model, not
+as free text to store.
+
+### How evidence enters memBrain
+
+Evidence enters through one small public API:
+
+```python
+from membrain.agent import analyze_incident
+
+result = analyze_incident(
+    evidence_content="Latency began before Deploy 742 was deployed.",
+    source="monitoring-system",
+    agent_id="agent-c",
+)
+
+print(result.outcome)          # IncidentOutcome.BELIEF_REVISED
+print(result.beliefs)          # the belief lifecycle change (B1 -> revised)
+print(result.decisions)        # affected decisions (D1 -> invalid)
+print(result.actions)          # action safety (A1 blocked, why)
+print(result.blast_radius)     # lifecycle-aware blast radius report
+print(result.lifecycle)        # compact lifecycle summary
+```
+
+The API never exposes raw database connections or SQL. It returns a structured
+`IncidentAnalysis` result model.
+
+### How semantic memory retrieves beliefs
+
+The workflow calls `create_belief_retriever()` to embed the evidence and run a
+CockroachDB vector-similarity query (`<=>` cosine distance) against
+**active-only** beliefs. Retrieval is candidate discovery — it never determines
+truth and never mutates state.
+
+### How reasoning evaluates evidence
+
+For every retrieved candidate, the GLM 4.7 reasoning client (Bedrock Mantle)
+judges whether the evidence *contradicts*, *supports*, or is *unrelated* to the
+belief. The reasoning verdict is a semantic judgment; the belief state is only
+ever changed by the consistency kernel.
+
+### How contradictions revise beliefs
+
+When a contradiction is confirmed, the workflow reuses the existing
+`process_evidence()` processing kernel (single retrieval/reasoning pass) to
+drive `revise_belief()` — the authoritative revision transaction that records
+the evidence, writes revision history, and updates the belief to
+`revised`/`0.15` in one CockroachDB transaction.
+
+### How revisions invalidate dependent decisions
+
+`revise_belief()` atomically invalidates every `approved` decision that depends
+on the revised belief, inside the same transaction. A stale decision can never
+remain silently actionable.
+
+### How the action guard prevents stale actions
+
+The workflow inspects the affected decisions, finds their actions, and — for
+any action whose decision is no longer `approved` — exercises the existing
+`execute_action()` guard. The guard re-checks canonical database state and
+rejects the transition, leaving the action `pending`. The analysis *reports*
+that the action is blocked and why; it never fakes execution and never
+exercises the guard against an approved decision.
+
+### How supporting evidence creates a new belief generation
+
+A revised belief is **never resurrected**. Supporting evidence targeting a
+revised belief goes through the establishment/supersession path: the caller
+references the historical belief (`revised_belief_id=...`) and the workflow
+calls `establish_belief_generation()`, which inserts a new `active` belief
+(B2, confidence `0.85`) with `supersedes_belief_id = B1`. B1 stays `revised`,
+old decisions stay `invalid`, and B1's dependencies are never transferred to
+B2.
+
+### How blast radius explains the impact
+
+The result embeds the read-only, lifecycle-aware `get_belief_blast_radius()`
+report: the queried belief's full supersession lineage plus every affected
+decision, each tagged with the belief it actually depends on. It is safe to
+call repeatedly and never mutates state.
+
+### Concise example
+
+```python
+from membrain.agent import analyze_incident
+
+# B1 active, D1 approved ("Rollback Deploy 742" depends on B1), A1 pending
+result = analyze_incident(
+    evidence_content="Latency began before Deploy 742 was deployed.",
+    source="monitoring-system",
+)
+
+# outcome          -> IncidentOutcome.BELIEF_REVISED
+# result.beliefs[0].new_status  -> "revised"
+# result.decisions[0].status    -> "invalid"
+# result.actions[0].can_execute -> False (guard exercised, execution rejected)
+
+# Supporting evidence re-establishes the claim as a new generation:
+establish = analyze_incident(
+    evidence_content="Post-incident review confirms correlation with Deploy 742.",
+    source="post-incident-review",
+    revised_belief_id=result.lifecycle.affected_belief_id,
+)
+# outcome -> IncidentOutcome.NEW_GENERATION_ESTABLISHED
+# establish.lifecycle.new_generation_belief_id supersedes the revised belief
+```
+
+Failure semantics are explicit: invalid input, retrieval unavailability,
+reasoning unavailability, consistency/revision failure, decision lookup
+failure, and action-safety failure raise distinct typed
+`IncidentError` subclasses. Infrastructure failures are **never** silently
+converted into "no relevant beliefs."
+
+## Action Execution Guard
+
+The action layer is a **safety guard, not an executor**. It owns the safe
+transition of an action to `executed` and performs **no external side effects**
+(no AWS/Kubernetes/shell/HTTP/notifications/agent remediation).
+
+### The flow
+
+```text
+Evidence
+    │
+    ▼
+Belief revision (revise_belief)
+    │
+    ▼
+Dependent approved decision → invalid (atomic)
+    │
+    ▼
+Execution-time guard (execute_action)
+    │
+    ▼
+Safe action state transition: pending → executed
+```
+
+The guard deliberately re-checks **canonical database state at execution time**.
+It never relies on application-cached state, so a stale decision cannot become an
+executed action.
+
+### Invariant
+
+> **NO INVALID DECISION MAY BECOME AN EXECUTED ACTION.**
+
+`execute_action()` only transitions an action to `executed` when, inside **one
+transaction**, all of the following hold at execution time:
+
+1. The action is `pending` (not already executed/failed).
+2. The associated decision is `approved`.
+3. Every belief the decision depends on is `active`.
+4. All checks and the transition commit atomically.
+
+If a belief is later revised, `revise_belief()` atomically invalidates the
+dependent approved decisions. Any subsequent `execute_action()` attempt then sees
+the invalid decision / non-active belief and is rejected with an explicit domain
+error, leaving the action `pending`.
+
+### API
+
+```python
+from membrain.actions import (
+    create_action,
+    get_action,
+    list_actions,
+    execute_action,
+)
+
+action = create_action(decision_id, execution_ref="deploy-ref-001")
+result = execute_action(action.id, execution_ref="deploy-ref-001")
+print(result.status)  # "executed"
+```
+
+- `create_action(decision_id, execution_ref=None)` — creates a `pending` action
+  for an existing decision; raises `DecisionNotFoundError` if the decision does
+  not exist.
+- `get_action(action_id)` / `list_actions(status=None)` — read the action layer.
+- `execute_action(action_id, execution_ref=None)` — the guard. `execution_ref`
+  is **metadata only**: it is persisted only on a successful transition, is
+  never interpreted as shell/HTTP/AWS/Kubernetes instructions, and must never
+  contain credentials or secrets.
+
+### Failure semantics
+
+Failed guard checks raise explicit domain errors (`DecisionNotApprovedError`,
+`DependencyBeliefNotActiveError`, `ActionNotFoundError`,
+`ActionAlreadyExecutedError`, `ActionNotPendingError`, ...) and the transaction
+rolls back, leaving the action `pending` with no partial state.
 
 ## Hackathon Context
 

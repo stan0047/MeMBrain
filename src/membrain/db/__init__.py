@@ -10,7 +10,6 @@ from membrain.db.consistency import (
     get_belief,
     get_decision,
     get_dependencies_for_belief,
-    get_open_reconsiderations_for_belief,
 )
 
 __all__ = [
@@ -26,5 +25,4 @@ __all__ = [
     "get_belief",
     "get_decision",
     "get_dependencies_for_belief",
-    "get_open_reconsiderations_for_belief",
 ]

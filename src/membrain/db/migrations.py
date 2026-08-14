@@ -128,7 +128,7 @@ def verify_schema() -> None:
             expected_tables = [
                 'beliefs', 'evidence', 'belief_revisions', 
                 'decisions', 'dependencies', 'actions',
-                'decision_reconsiderations', 'schema_migrations'
+                'schema_migrations'
             ]
             
             for table in expected_tables:

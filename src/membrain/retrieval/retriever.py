@@ -273,6 +273,7 @@ class BeliefRetriever:
                 1 - (embedding <=> %s::vector) AS similarity
             FROM beliefs
             WHERE embedding IS NOT NULL
+              AND vector_norm(embedding) > 0
               AND status IN ({status_placeholders})
             ORDER BY embedding <=> %s::vector
             LIMIT %s

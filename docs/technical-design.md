@@ -201,7 +201,80 @@ active -> revised
 
 Bedrock does not provide a confidence magnitude.
 
-## 8. Authoritative Revision Transaction
+## 8. Belief Lifecycle: Establishment and Supersession
+
+A belief occupies one of two states: **active** or **revised**. Two transitions exist.
+
+### 8.1 Transitions
+
+| Transition | From | To | Trigger |
+|---|---|---|---|
+| Revision | active | revised | Confirmed contradiction (§7). One-way. |
+| Establishment | revised | active | A new generation supersedes the revised one (§8). |
+
+### 8.2 Supersession model
+
+Establishment does **not** resurrect the revised belief. It inserts a new active belief **B2** that supersedes the revised belief **B1**:
+
+- `B2.supersedes_belief_id = B1` (future schema column; see §5).
+- The contradicting evidence **E1** that revised B1 stays attached to B1 for provenance.
+- The re-affirming evidence **E2** attaches to B2 with `supports = true`.
+
+B1 remains `revised`. B2 becomes the sole active carrier of the claim.
+
+### 8.3 Deterministic establishment policy
+
+```text
+confidence: 0.85  (fixed constant; no probabilistic magnitude)
+status:     active  (a new generation, not a resurrection of B1)
+evidence:   E2 supports = true, source = the superseding observation
+```
+
+### 8.4 Evidence provenance
+
+Evidence never mutates a belief. Contradicting evidence records on B1; re-affirming evidence records on B2. The `belief_revisions` row for B1 already captures the `active -> revised` transition driven by E1. Establishment itself inserts no `belief_revisions` row: no belief changes status during establishment.
+
+### 8.5 Decision safety
+
+Decisions invalidated by the revision of B1 stay `invalid`. Establishment never auto-reapproves them. A decision may re-depend on B2 only through the explicit decision approval transaction (§10), and the action guard (§11) keeps blocking any stale action.
+
+### 8.6 Retrieval
+
+Operational reads and vector candidates only consider `active` beliefs (§5, §15). Revised B1 is excluded from operational retrieval. Establishment is a write-path action invoked by an explicit caller referencing B1; it is never performed by the read path. B1 and its revisions remain queryable through by-id and audit queries.
+
+### 8.7 Reactivation prohibition
+
+No in-scope operation may transition `revised -> active`. `revise_belief` and the approval path must reject such transitions; a future guard should enforce this at the schema level.
+
+### 8.8 Implemented schema and API
+
+- `beliefs.supersedes_belief_id UUID REFERENCES beliefs(id)` (nullable) — the prior generation this belief replaces.
+- `establish_belief_generation(statement, evidence, source, agent_id)` — the new-generation write path (consistency kernel).
+
+### 8.9 Generation query (read-only)
+
+`get_superseding_generations(B1)` in `membrain.decisions` answers the belief-generation-graph question *"what new generation(s) replaced B1?"*:
+
+- It returns every belief whose `supersedes_belief_id = B1`.
+- Ordering is deterministic: `created_at ASC`, with `id ASC` as a stable tie-breaker.
+- It is strictly read-only: parameterized `SELECT` only, never DML, never mutates canonical state.
+- A historical belief may have multiple superseding generations; `status = 'active'` entries among them are the operationally current carriers of the claim.
+
+Supersession changes the **current generation** graph, not the **decision blast radius** graph. `get_superseding_generations(B1)` never transfers, mutates, or reinterprets B1's decision dependencies; the historical blast radius (see §14 / `get_belief_blast_radius`) remains attached to B1. Dependencies are never copied onto the new generation.
+
+### 8.10 Lifecycle-aware blast radius (read-only)
+
+`get_belief_blast_radius(B1)` returns a `BlastRadiusReport` that is lifecycle-aware:
+
+- It exposes B1's **full supersession lineage** via `get_superseding_generations(B1)` — all generations B2, B3, ... in deterministic order (never a single canonical generation).
+- Every affected decision carries its own `relevant_belief_id`:
+  - B1's dependents remain tagged with B1 (dependencies are never transferred to B2/B3).
+  - A superseding generation's own dependents are reported independently, tagged with that generation — they are never merged into B1's blast radius.
+- The report is strictly read-only: it never invalidates decisions, never executes actions, and never mutates canonical state. Repeated calls are idempotent.
+
+Establishment never auto-reapproves decisions invalidated by a revision, so an `invalid` decision stays `invalid` even when B2/B3 exist, and its action stays blocked (§11). The status semantics are unchanged: `approved` = operationally affected, `proposed` = logically affected, `invalid` = historically affected, `executed` = historical.
+
+## 9. Authoritative Revision Transaction
 
 The complete revision executes through one direct SQL transaction:
 
@@ -232,7 +305,7 @@ re-evaluate operation
 
 Never continue a retry using stale in-memory state.
 
-## 9. Decision Approval Transaction
+## 10. Decision Approval Transaction
 
 A proposed decision must validate prerequisite beliefs before approval.
 
@@ -256,7 +329,7 @@ WHERE d.id = $decision_id
 
 Check the affected-row count. Zero means approval failed because prerequisites were no longer valid.
 
-## 10. Action Execution Guard
+## 11. Action Execution Guard
 
 Execution uses a final consistency check:
 
@@ -274,7 +347,7 @@ COMMIT
 
 The external action may be simulated in the MVP. The database authorization boundary is real.
 
-## 11. Concurrency Protocol
+## 12. Concurrency Protocol
 
 CockroachDB's serializable transaction model is the consistency substrate.
 
@@ -310,7 +383,7 @@ Belief revised
 stale decision silently remains actionable
 ```
 
-## 12. Golden Concurrency Test
+## 13. Golden Concurrency Test
 
 Use two real database connections. Do not attempt to simulate transaction concurrency through independent MCP calls.
 
@@ -339,7 +412,7 @@ Assertions:
 - Retry starts from fresh canonical state.
 - No silently actionable stale decision exists.
 
-## 13. Counterfactual Blast Radius
+## 14. Counterfactual Blast Radius
 
 Dependencies are explicit.
 
@@ -360,9 +433,22 @@ D42 -> INVALID
 
 The dependency remains as historical provenance.
 
+The generation graph is separate: when B17 is superseded by B18 (`B18.supersedes_belief_id = B17`), the historical blast radius of B17 stays intact while B18 carries no inherited dependents. `get_superseding_generations(B17)` (§8.9) exposes the replacement generation; `get_belief_blast_radius(B17)` (§14) exposes the untouched historical dependents.
+
+`get_belief_blast_radius(B1)` is lifecycle-aware (§8.10). It returns a `BlastRadiusReport` whose `superseding_generations` list contains every generation that replaced B1 (deterministically ordered by `created_at`, `id` tie-breaker — never a single canonical generation), and whose `dependents` list contains the affected decisions across the lineage, each tagged with its own `relevant_belief_id`:
+
+```text
+B1 -> REVISED (historical)
+  D42 -> INVALID   (relevant_belief_id = B1, never transferred)
+B18 -> ACTIVE (supersedes B1)
+  D99 -> APPROVED  (relevant_belief_id = B18, reported independently)
+```
+
+Dependencies remain attached to the belief that declared them; they are never moved to a superseding generation, and an invalidated decision is never made actionable merely because a new generation exists. The report is read-only and idempotent.
+
 The MVP deliberately avoids LLM-inferred dependency graphs.
 
-## 14. Vector Index Strategy
+## 15. Vector Index Strategy
 
 Vector search is a candidate-retrieval mechanism.
 
@@ -378,7 +464,7 @@ Use the vector-index syntax supported by the deployed CockroachDB version and th
 
 Do not blindly copy outdated vector DDL.
 
-## 15. Managed MCP Server Strategy
+## 16. Managed MCP Server Strategy
 
 The Managed MCP Server is a required, load-bearing hackathon integration.
 
@@ -390,7 +476,7 @@ Do not claim multiple independent MCP calls are one atomic transaction.
 
 Where explicit multi-statement transaction control is required, use the direct SQL connection to the same CockroachDB cluster.
 
-## 16. Reincarnation
+## 17. Reincarnation
 
 Reincarnation is a secondary demonstration:
 
@@ -412,7 +498,7 @@ continues
 
 The product is the durable shared world model. Agent death is merely the proof.
 
-## 17. Demo Narrative
+## 18. Demo Narrative
 
 ```mermaid
 flowchart LR
@@ -440,7 +526,7 @@ Demo sequence:
 9. Agent A is terminated.
 10. A successor reconstructs the corrected state.
 
-## 18. Scope Guardrails
+## 19. Scope Guardrails
 
 ### Included
 
@@ -462,7 +548,7 @@ Demo sequence:
 - Multi-region failure simulation.
 - Autonomous production remediation.
 
-## 19. Priority Levels
+## 20. Priority Levels
 
 ### P0 — Must work
 
@@ -492,7 +578,7 @@ Demo sequence:
 - Larger agent count
 - Multi-region scenarios
 
-## 20. Eight-Day Plan
+## 21. Eight-Day Plan
 
 | Day | Goal |
 |---|---|
@@ -505,7 +591,7 @@ Demo sequence:
 | 7 | Hardening and clean-checkout testing |
 | 8 | README, architecture diagram, video, Devpost, final reproducibility test |
 
-## 21. Technical Claims
+## 22. Technical Claims
 
 We will claim:
 
@@ -517,6 +603,75 @@ We will claim:
 
 We will **not** claim that CockroachDB is the only database capable of transactions, that MCP itself provides the entire revision transaction, that vector similarity determines truth, or that Bedrock guarantees logically correct contradiction detection.
 
-## 22. Final Thesis
+## 23. Final Thesis
 
 > **memBrain maintains a shared, evolving world model for autonomous agents—where beliefs have evidence, decisions have dependencies, and concurrent agents cannot silently disagree about reality or execute actions whose epistemic prerequisites are no longer valid.**
+
+## 24. Application Layer: Agentic Incident Response
+
+The `membrain.agent` package is the first application layer built on top of the
+memory primitives. It composes the existing components into one coherent
+agent-facing operation, `analyze_incident(...)`, and performs **no direct SQL
+mutation**: all state changes flow through the existing consistency kernels.
+
+### 24.1 Workflow
+
+```text
+Evidence
+  -> Validation
+  -> Semantic retrieval          (create_belief_retriever, active-only)
+  -> Candidate beliefs
+  -> Evidence reasoning          (create_reasoning_client, GLM 4.7)
+  -> Existing processing kernel  (process_evidence -> revise_belief)  OR
+     establishment kernel        (establish_belief_generation)
+  -> Decision impact             (get_belief_blast_radius)
+  -> Action safety               (execute_action guard, blocked reporting)
+  -> Structured incident result  (IncidentAnalysis)
+```
+
+### 24.2 Contradiction path
+
+On a confirmed contradiction, the workflow reuses the existing
+`process_evidence()` processing kernel. It injects the already-produced
+`EvidenceAnalysisResult` (single retrieval/reasoning pass) so the kernel's
+deterministic contradiction selection and revision-input construction are
+reused verbatim — no second revision mechanism is introduced. `revise_belief()`
+atomically revises the belief and invalidates dependent `approved` decisions.
+
+### 24.3 Supersession path
+
+Supporting evidence targeting a revised belief uses
+`establish_belief_generation()` (§8). The caller explicitly references the
+historical belief (`revised_belief_id`). Establishment inserts a new `active`
+generation B2 (`supersedes_belief_id = B1`, confidence `0.85`) and attaches the
+supporting evidence to B2. B1 stays `revised`, invalidated decisions stay
+`invalid`, and B1's dependencies are never transferred to B2.
+
+### 24.4 Action safety
+
+The analysis inspects the blast radius, finds the actions attached to affected
+decisions, and exercises the existing `execute_action()` guard only for actions
+whose decision is not `approved` — so an analysis can never transition an
+action to `executed`. Blocked actions are reported with the guard's reason.
+Stale/invalid decisions therefore remain blocked.
+
+### 24.5 Result model
+
+`IncidentAnalysis` exposes: evidence content, source, `agent_id`, analysis
+timestamp, candidate beliefs considered, evidence assessment, belief lifecycle
+changes, affected decisions, action safety outcomes, the lifecycle-aware
+blast-radius report, and a high-level `outcome`/status. No raw database tuples
+are exposed.
+
+### 24.6 Error model
+
+Failures are typed and never silently converted into "no relevant beliefs":
+
+- invalid input → `IncidentValidationError`
+- retrieval unavailable → `IncidentRetrievalError`
+- reasoning unavailable → `IncidentReasoningError`
+- consistency/revision failure → `IncidentConsistencyError`
+- decision lookup failure → `IncidentDecisionLookupError`
+- action safety failure → `IncidentActionSafetyError`
+
+Original domain errors are preserved on the exception (`original_error`).

@@ -17,7 +17,7 @@ def _create_test_belief(conn, statement="Test belief", confidence=0.85, status="
             INSERT INTO beliefs (statement, confidence, status, embedding)
             VALUES (%s, %s, %s, %s::vector)
             RETURNING id
-        """, (statement, confidence, status, "[" + ",".join(["0.0"] * 1024) + "]"))
+        """, (statement, confidence, status, "[" + ",".join(["0.1"] * 1024) + "]"))
         return cur.fetchone()[0]
 
 
@@ -234,7 +234,7 @@ def test_get_dependent_decisions():
 def test_blast_radius_no_dependents():
     from membrain.decisions.api import get_belief_blast_radius
     blast_radius = get_belief_blast_radius(UUID("11111111-1111-1111-1111-111111111111"))
-    assert blast_radius == []
+    assert blast_radius.dependents == []
 
 
 def test_blast_radius_approved():
@@ -249,16 +249,16 @@ def test_blast_radius_approved():
     create_dependency(belief_id, decision_id)
     # Initially proposed -> not operationally affected
     blast = get_belief_blast_radius(belief_id)
-    assert len(blast) == 1
-    assert blast[0].is_operationally_affected is False
-    assert blast[0].decision_state == "proposed"
+    assert len(blast.dependents) == 1
+    assert blast.dependents[0].is_operationally_affected is False
+    assert blast.dependents[0].decision_state == "proposed"
 
     # Approve -> operationally affected
     approve_decision(decision_id)
     blast = get_belief_blast_radius(belief_id)
-    assert len(blast) == 1
-    assert blast[0].is_operationally_affected is True
-    assert blast[0].decision_state == "approved"
+    assert len(blast.dependents) == 1
+    assert blast.dependents[0].is_operationally_affected is True
+    assert blast.dependents[0].decision_state == "approved"
 
 
 def test_blast_radius_distinguishes_states():
@@ -297,14 +297,14 @@ def test_blast_radius_after_revision():
 
     # Before revision: proposed -> not operationally affected
     blast_before = get_belief_blast_radius(belief_id)
-    assert len(blast_before) == 1
-    assert blast_before[0].decision_state == "proposed"
-    assert blast_before[0].is_operationally_affected is False
+    assert len(blast_before.dependents) == 1
+    assert blast_before.dependents[0].decision_state == "proposed"
+    assert blast_before.dependents[0].is_operationally_affected is False
 
     # Approve decision
     approve_decision(decision_id)
     blast_approved = get_belief_blast_radius(belief_id)
-    assert blast_approved[0].is_operationally_affected is True
+    assert blast_approved.dependents[0].is_operationally_affected is True
 
     # Revise belief using consistency kernel
     input_data = RevisionInput(
@@ -327,11 +327,11 @@ def test_blast_radius_after_revision():
 
     # Dependency remains; blast radius reflects new state
     blast_after = get_belief_blast_radius(belief_id)
-    assert len(blast_after) == 1
-    assert blast_after[0].decision_state == "invalid"
-    assert blast_after[0].is_operationally_affected is False
-    assert blast_after[0].is_historically_affected is True
-    assert blast_after[0].relevant_belief_id == belief_id
+    assert len(blast_after.dependents) == 1
+    assert blast_after.dependents[0].decision_state == "invalid"
+    assert blast_after.dependents[0].is_operationally_affected is False
+    assert blast_after.dependents[0].is_historically_affected is True
+    assert blast_after.dependents[0].relevant_belief_id == belief_id
 
     # No mutations occurred during blast-radius query
     # (verified by comparing decision state before/after blast query)

@@ -3,8 +3,6 @@
 from membrain.processing.processor import (
     CONTRADICTION_NEW_CONFIDENCE,
     CONTRADICTION_NEW_STATUS,
-    SUPPORT_NEW_CONFIDENCE,
-    SUPPORT_NEW_STATUS,
     EvidenceProcessor,
     EvidenceProcessingResult,
     ProcessingOutcome,
@@ -20,8 +18,6 @@ from membrain.processing.processor import (
 __all__ = [
     "CONTRADICTION_NEW_CONFIDENCE",
     "CONTRADICTION_NEW_STATUS",
-    "SUPPORT_NEW_CONFIDENCE",
-    "SUPPORT_NEW_STATUS",
     "EvidenceProcessor",
     "EvidenceProcessingResult",
     "ProcessingOutcome",
