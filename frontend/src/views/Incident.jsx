@@ -88,10 +88,26 @@ export default function Incident() {
   const [supportRunning, setSupportRunning] = useState(false)
   const [supportResult, setSupportResult] = useState(null)
   const [supportError, setSupportError] = useState(null)
+  const [revisedBelief, setRevisedBelief] = useState(null)
+  const [loadingRevisedBelief, setLoadingRevisedBelief] = useState(false)
 
   const revealTimer = useRef(null)
 
+  const loadRevisedBelief = async () => {
+    setLoadingRevisedBelief(true)
+    try {
+      const data = await api.revisedBeliefs()
+      const beliefs = data.revised_beliefs || []
+      setRevisedBelief(beliefs[0] || null)
+    } catch {
+      setRevisedBelief(null)
+    } finally {
+      setLoadingRevisedBelief(false)
+    }
+  }
+
   useEffect(() => {
+    loadRevisedBelief()
     return () => {
       if (revealTimer.current) clearInterval(revealTimer.current)
     }
@@ -126,6 +142,16 @@ export default function Incident() {
         agent_id: agentId.trim(),
       })
       animateStages(data)
+      if (data.lifecycle?.affected_belief_id) {
+        setRevisedBelief({
+          id: data.lifecycle.affected_belief_id,
+          statement: data.beliefs?.[0]?.statement || 'Revised belief',
+          status: data.beliefs?.[0]?.new_status || 'revised',
+          confidence: data.beliefs?.[0]?.new_confidence,
+        })
+      } else {
+        loadRevisedBelief()
+      }
     } catch (err) {
       setError(err.message)
       setRunning(false)
@@ -134,9 +160,9 @@ export default function Incident() {
 
   const runSupporting = async (e) => {
     e?.preventDefault()
-    const b1 = result?.lifecycle?.affected_belief_id
+    const b1 = result?.lifecycle?.affected_belief_id || revisedBelief?.id
     if (!b1) {
-      setSupportError('Run an incident first to establish the revised belief B1.')
+      setSupportError('No revised belief is available yet. Run the contradiction incident first.')
       return
     }
     if (!supportEvidence.trim()) return
@@ -151,6 +177,7 @@ export default function Incident() {
         statement: 'Latency began after deployment 742 was confirmed.',
       })
       setSupportResult(data)
+      loadRevisedBelief()
     } catch (err) {
       setSupportError(err.message)
     } finally {
@@ -418,6 +445,73 @@ export default function Incident() {
             )}
           </div>
         </>
+      )}
+
+      {!result && (
+        <div className="card">
+          <h3 className="card-title" style={{ marginBottom: 4 }}>New supporting evidence</h3>
+          <p className="card-sub" style={{ marginBottom: 16 }}>
+            Establish a new active generation superseding the revised belief.
+          </p>
+
+          {loadingRevisedBelief && (
+            <div className="callout callout-info" style={{ marginBottom: 16 }}>
+              Looking for a revised belief in CockroachDB...
+            </div>
+          )}
+
+          {!loadingRevisedBelief && revisedBelief && (
+            <div className="callout callout-info" style={{ marginBottom: 16 }}>
+              <strong>Target revised belief:</strong>{' '}
+              {revisedBelief.statement || 'Revised belief'}{' '}
+              <span className="pill pill-warning">{revisedBelief.status || 'revised'}</span>
+            </div>
+          )}
+
+          {!loadingRevisedBelief && !revisedBelief && (
+            <div className="callout callout-info" style={{ marginBottom: 16 }}>
+              Run the contradiction incident first. After B1 becomes revised, this
+              form will remain available even if you navigate away and come back.
+            </div>
+          )}
+
+          <form onSubmit={runSupporting}>
+            <textarea
+              className="textarea"
+              placeholder="e.g. Deployment 742 was rolled back and latency returned to normal."
+              value={supportEvidence}
+              onChange={(e) => setSupportEvidence(e.target.value)}
+              disabled={supportRunning || loadingRevisedBelief}
+            />
+            <div style={{ marginTop: 12 }}>
+              <button
+                className="btn btn-primary"
+                disabled={supportRunning || loadingRevisedBelief || !supportEvidence.trim() || !revisedBelief}
+              >
+                {supportRunning ? 'Establishing...' : 'Submit supporting evidence'}
+              </button>
+            </div>
+          </form>
+
+          {supportError && <div className="error-box" style={{ marginTop: 16 }}>{supportError}</div>}
+
+          {supportResult && (
+            <div style={{ marginTop: 20 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
+                <h4 className="card-title">New generation established</h4>
+                <span className="pill pill-supersession">
+                  {supportResult.lifecycle?.new_generation_belief_id?.slice(0, 8) || 'B2'} supersedes {supportResult.lifecycle?.affected_belief_id?.slice(0, 8) || 'B1'}
+                </span>
+              </div>
+
+              <div className="callout callout-supersession">
+                <strong>Invariant preserved.</strong> B1 stays historical, D1
+                remains invalid, A1 remains blocked, and dependencies do not
+                transfer from B1 to B2.
+              </div>
+            </div>
+          )}
+        </div>
       )}
     </section>
   )
