@@ -37,6 +37,27 @@ def test_migration_has_required_tables():
         assert f"CREATE TABLE {table}" in sql, f"Missing CREATE TABLE {table}"
 
 
+def test_belief_supersession_migration_exists():
+    """Test that the belief supersession migration exists."""
+    migration_path = os.path.join(
+        os.path.dirname(__file__), "..", "migrations", "002_belief_supersession.sql"
+    )
+    assert os.path.exists(migration_path), "Migration file 002_belief_supersession.sql not found"
+
+
+def test_belief_supersession_schema():
+    """Test that belief supersession records explicit generation lineage."""
+    migration_path = os.path.join(
+        os.path.dirname(__file__), "..", "migrations", "002_belief_supersession.sql"
+    )
+
+    with open(migration_path, 'r') as f:
+        sql = f.read()
+
+    assert "ALTER TABLE beliefs ADD COLUMN supersedes_belief_id UUID REFERENCES beliefs (id) ON DELETE RESTRICT" in sql
+    assert "CREATE INDEX idx_beliefs_supersedes_belief_id ON beliefs (supersedes_belief_id)" in sql
+
+
 def test_beliefs_table_has_vector_column():
     """Test that beliefs table has VECTOR(1024) embedding column."""
     migration_path = os.path.join(
@@ -90,9 +111,10 @@ def test_confidence_constraints():
     
     with open(migration_path, 'r') as f:
         sql = f.read()
+    normalized_sql = " ".join(sql.split())
     
     # Check for CHECK constraints on confidence
-    assert "confidence >= 0.0 AND confidence <= 1.0" in sql, \
+    assert "confidence >= 0.0 AND confidence <= 1.0" in normalized_sql, \
         "Confidence should be constrained to 0.0-1.0"
 
 

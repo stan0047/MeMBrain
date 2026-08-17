@@ -236,7 +236,7 @@ class EvidenceProcessor:
                 )
         
         return contradictory[0]
-    
+
     def _build_revision_input(
         self,
         candidate: CandidateAssessment,
@@ -272,7 +272,7 @@ class EvidenceProcessor:
             revision_reason=candidate.assessment.reasoning,
             revision_agent_id=agent,
         )
-    
+
     def process_evidence(
         self,
         evidence_content: str,
@@ -305,7 +305,7 @@ class EvidenceProcessor:
         self._validate_input(evidence_content, source, agent)
         processed_at = datetime.now()
         
-        # Step 1: Analyze evidence against active beliefs
+        # Step 1: Analyze evidence against active beliefs for contradictions.
         analyzer = self._get_analyzer()
         try:
             analysis_result = analyzer.analyze_evidence(
@@ -313,6 +313,7 @@ class EvidenceProcessor:
                 source=source,
                 limit=self._max_candidates,
                 similarity_threshold=self._similarity_threshold,
+                statuses=("active",),
             )
         except PipelineValidationError as e:
             raise ProcessingValidationError(f"Analysis validation failed: {e}") from e
@@ -344,17 +345,7 @@ class EvidenceProcessor:
                 error_message=str(e),
             )
         
-        # Step 2: Check for candidates
-        if not analysis_result.candidates:
-            return EvidenceProcessingResult(
-                evidence_content=evidence_content,
-                source=source,
-                agent=agent,
-                processed_at=processed_at,
-                outcome=ProcessingOutcome.NO_CANDIDATES,
-            )
-        
-        # Step 3: Select contradiction candidate
+        # Step 2: Select contradiction candidate
         try:
             selected = self._select_contradiction_candidate(analysis_result)
         except ProcessingValidationError as e:
@@ -368,22 +359,45 @@ class EvidenceProcessor:
             )
         
         if selected is None:
+            outcome = ProcessingOutcome.NO_CANDIDATES if not analysis_result.candidates else ProcessingOutcome.NO_CONTRADICTION
             return EvidenceProcessingResult(
                 evidence_content=evidence_content,
                 source=source,
                 agent=agent,
                 processed_at=processed_at,
-                outcome=ProcessingOutcome.NO_CONTRADICTION,
+                outcome=outcome,
             )
-        
-        # Step 4: Execute revision transaction
+
+        # Step 3: Execute contradiction revision.
         revision_input = self._build_revision_input(
             candidate=selected,
             evidence_content=evidence_content,
             source=source,
             agent=agent,
         )
-        
+
+        primary_result = self._commit_revision_result(
+            revision_input=revision_input,
+            selected=selected,
+            evidence_content=evidence_content,
+            source=source,
+            agent=agent,
+            processed_at=processed_at,
+            outcome=ProcessingOutcome.REVISION_COMMITTED,
+        )
+        return primary_result
+
+    def _commit_revision_result(
+        self,
+        revision_input: RevisionInput,
+        selected: CandidateAssessment,
+        evidence_content: str,
+        source: str,
+        agent: str,
+        processed_at: datetime,
+        outcome: ProcessingOutcome,
+    ) -> EvidenceProcessingResult:
+        """Commit a prepared revision and return the processing result."""
         try:
             revision_result = revise_belief(revision_input)
         except ConsistencyValidationError as e:
@@ -420,7 +434,7 @@ class EvidenceProcessor:
             source=source,
             agent=agent,
             processed_at=processed_at,
-            outcome=ProcessingOutcome.REVISION_COMMITTED,
+            outcome=outcome,
             affected_belief_id=revision_result.belief_id,
             previous_belief_statement=selected.belief.statement,
             previous_confidence=revision_result.previous_confidence,

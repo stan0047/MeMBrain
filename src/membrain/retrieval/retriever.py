@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Sequence
 from uuid import UUID
 
 from membrain.db.connection import get_connection
@@ -122,6 +122,7 @@ class BeliefRetriever:
         embedding_provider: Optional[EmbeddingProvider] = None,
         limit: int = 5,
         similarity_threshold: Optional[float] = None,
+        statuses: Optional[Sequence[str]] = None,
     ) -> None:
         """Initialize the belief retriever.
         
@@ -145,6 +146,7 @@ class BeliefRetriever:
                     f"similarity_threshold must be in [-1.0, 1.0], got {similarity_threshold}"
                 )
         
+        self._default_statuses = self._validate_statuses(statuses or ("active",))
         self._embedding_provider = embedding_provider
         self._default_limit = limit
         self._default_similarity_threshold = similarity_threshold
@@ -159,6 +161,22 @@ class BeliefRetriever:
         """Validate the query text."""
         if not query_text or not query_text.strip():
             raise RetrievalValidationError("Query text cannot be empty")
+
+    def _validate_statuses(self, statuses: Sequence[str]) -> tuple[str, ...]:
+        """Validate belief statuses used for retrieval filtering."""
+        if not statuses:
+            raise RetrievalConfigurationError("statuses cannot be empty")
+
+        allowed = {"active", "revised"}
+        normalized = tuple(statuses)
+        invalid = [status for status in normalized if status not in allowed]
+        if invalid:
+            raise RetrievalConfigurationError(
+                f"statuses must contain only 'active' or 'revised', got {invalid}"
+            )
+        if len(set(normalized)) != len(normalized):
+            raise RetrievalConfigurationError("statuses cannot contain duplicates")
+        return normalized
     
     def _vector_to_pg_literal(self, vector: List[float]) -> str:
         """Convert a Python list of floats to a PostgreSQL vector literal.
@@ -172,6 +190,7 @@ class BeliefRetriever:
         query_text: str,
         limit: Optional[int] = None,
         similarity_threshold: Optional[float] = None,
+        statuses: Optional[Sequence[str]] = None,
     ) -> List[BeliefCandidate]:
         """Retrieve semantically similar beliefs for the given query text.
         
@@ -202,6 +221,11 @@ class BeliefRetriever:
             similarity_threshold 
             if similarity_threshold is not None 
             else self._default_similarity_threshold
+        )
+        effective_statuses = (
+            self._validate_statuses(statuses)
+            if statuses is not None
+            else self._default_statuses
         )
         
         if effective_limit <= 0:
@@ -237,7 +261,7 @@ class BeliefRetriever:
         # CockroachDB query using <=> (cosine distance) operator
         # We order by cosine distance ASC (most similar first)
         # Similarity = 1 - distance
-        # Only return active beliefs (canonical operational beliefs)
+        status_placeholders = ", ".join(["%s"] * len(effective_statuses))
         sql = """
             SELECT 
                 id,
@@ -250,15 +274,16 @@ class BeliefRetriever:
             FROM beliefs
             WHERE embedding IS NOT NULL
               AND vector_norm(embedding) > 0
-              AND status = 'active'
+              AND status IN ({status_placeholders})
             ORDER BY embedding <=> %s::vector
             LIMIT %s
-        """
+        """.format(status_placeholders=status_placeholders)
         
         conn = get_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute(sql, (vector_literal, vector_literal, effective_limit))
+                params = (vector_literal, *effective_statuses, vector_literal, effective_limit)
+                cur.execute(sql, params)
                 rows = cur.fetchall()
         finally:
             conn.close()
@@ -289,6 +314,7 @@ def create_belief_retriever(
     embedding_provider: Optional[EmbeddingProvider] = None,
     limit: Optional[int] = None,
     similarity_threshold: Optional[float] = None,
+    statuses: Optional[Sequence[str]] = None,
 ) -> BeliefRetriever:
     """Factory function to create a BeliefRetriever from configuration.
     
@@ -314,4 +340,5 @@ def create_belief_retriever(
         embedding_provider=embedding_provider,
         limit=effective_limit,
         similarity_threshold=effective_threshold,
+        statuses=statuses,
     )

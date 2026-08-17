@@ -13,6 +13,7 @@ from membrain.db.consistency import (
     get_belief,
     get_decision,
     get_dependencies_for_belief,
+    get_open_reconsiderations_for_belief,
 )
 
 
@@ -338,6 +339,57 @@ def test_multiple_dependents(migrated_db):
         assert belief_y_state["confidence"] == 0.85
         assert belief_y_state["status"] == "active"
         
+    finally:
+        conn.close()
+
+
+@pytest.mark.integration
+def test_supporting_revision_queues_invalid_decisions_for_reconsideration(migrated_db):
+    """Supporting evidence reopens invalid dependent decisions for review, not approval."""
+    conn = get_connection()
+
+    try:
+        with conn:
+            belief_id = _create_test_belief(conn, "Deploy 742 caused the outage", 0.15, "revised")
+            decision_id = _create_test_decision(conn, "Rollback Deploy 742", "invalid", "agent-b")
+            approved_decision_id = _create_test_decision(conn, "Page deploy team", "approved", "agent-b")
+            _create_dependency(conn, belief_id, decision_id)
+            _create_dependency(conn, belief_id, approved_decision_id)
+
+        input_data = RevisionInput(
+            belief_id=belief_id,
+            evidence_content="Error rate dropped immediately after rolling back Deploy 742",
+            evidence_supports=True,
+            evidence_source="monitoring-system",
+            evidence_agent_id="agent-c",
+            new_confidence=0.80,
+            new_status="active",
+            revision_reason="Supporting evidence restored belief confidence",
+            revision_agent_id="agent-c"
+        )
+
+        result = revise_belief(input_data)
+
+        assert result.invalidated_decisions == []
+        assert decision_id in result.reconsideration_decisions
+        assert approved_decision_id not in result.reconsideration_decisions
+
+        belief = get_belief(belief_id)
+        assert belief["confidence"] == 0.80
+        assert belief["status"] == "active"
+
+        invalid_decision = get_decision(decision_id)
+        assert invalid_decision["status"] == "invalid"
+
+        approved_decision = get_decision(approved_decision_id)
+        assert approved_decision["status"] == "approved"
+
+        reconsiderations = get_open_reconsiderations_for_belief(belief_id)
+        assert len(reconsiderations) == 1
+        assert reconsiderations[0]["decision_id"] == decision_id
+        assert reconsiderations[0]["revision_id"] == result.revision_id
+        assert reconsiderations[0]["status"] == "open"
+
     finally:
         conn.close()
 

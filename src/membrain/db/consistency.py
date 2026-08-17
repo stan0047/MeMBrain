@@ -2,10 +2,10 @@ import os
 import time
 import threading
 from dataclasses import dataclass
-from typing import Optional
-from uuid import UUID
+from typing import Optional 
+from uuid import UUID 
 
-import psycopg
+import psycopg 
 from psycopg import sql
 
 from membrain.db.connection import get_connection
@@ -35,18 +35,17 @@ def _clear_test_hook_after_select_for_update():
     global _test_hook_after_select_for_update
     with _test_hook_lock:
         _test_hook_after_select_for_update = None
-
-
+    
 @dataclass
 class RevisionInput:
     """Input data for a belief revision operation."""
-    belief_id: UUID
+    belief_id: UUID 
     evidence_content: str
-    evidence_supports: bool
+    evidence_supports: bool 
     evidence_source: str
-    evidence_agent_id: str
-    new_confidence: float
-    new_status: str
+    evidence_agent_id: str 
+    new_confidence: float 
+    new_status: str 
     revision_reason: str
     revision_agent_id: str
 
@@ -202,21 +201,22 @@ def _execute_revision_transaction(conn, input_data: RevisionInput) -> RevisionRe
         ))
         revision_id = cur.fetchone()[0]
         
-        # 5. Find and invalidate dependent decisions
-        # Only invalidate decisions that are currently 'approved' (actionable)
-        cur.execute("""
-            UPDATE decisions d
-            SET status = 'invalid', updated_at = now()
-            WHERE d.id IN (
-                SELECT dep.decision_id
-                FROM dependencies dep
-                WHERE dep.belief_id = %s
-            )
-            AND d.status = 'approved'
-            RETURNING d.id
-        """, (str(input_data.belief_id),))
-        
-        invalidated_decisions = [row[0] for row in cur.fetchall()]
+        invalidated_decisions = []
+
+        if not input_data.evidence_supports:
+            # Contradictory evidence invalidates decisions that are currently actionable.
+            cur.execute("""
+                UPDATE decisions d
+                SET status = 'invalid', updated_at = now()
+                WHERE d.id IN (
+                    SELECT dep.decision_id
+                    FROM dependencies dep
+                    WHERE dep.belief_id = %s
+                )
+                AND d.status = 'approved'
+                RETURNING d.id
+            """, (str(input_data.belief_id),))
+            invalidated_decisions = [row[0] for row in cur.fetchall()]
         
         return RevisionResult(
             belief_id=belief_id,
@@ -226,7 +226,7 @@ def _execute_revision_transaction(conn, input_data: RevisionInput) -> RevisionRe
             previous_status=previous_status,
             new_confidence=input_data.new_confidence,
             new_status=input_data.new_status,
-            invalidated_decisions=invalidated_decisions
+            invalidated_decisions=invalidated_decisions,
         )
 
 
@@ -542,3 +542,5 @@ def get_dependencies_for_belief(belief_id: UUID) -> list[UUID]:
             return [row[0] for row in cur.fetchall()]
     finally:
         conn.close()
+
+

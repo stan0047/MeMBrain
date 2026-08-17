@@ -228,6 +228,7 @@ class TestRetrieverIntegration:
             query_text="test evidence",
             limit=None,
             similarity_threshold=None,
+            statuses=None,
         )
     
     def test_limit_and_threshold_passed_through(self):
@@ -247,6 +248,7 @@ class TestRetrieverIntegration:
             query_text="test evidence",
             limit=10,
             similarity_threshold=0.8,
+            statuses=None,
         )
     
     def test_retrieval_provider_error_propagated(self):
@@ -571,17 +573,11 @@ class TestNoDatabaseMutation:
 
 
 class TestRetrievalStatusBehavior:
-    """Tests documenting retrieval behavior regarding belief status.
-
-    The operational BeliefRetriever MUST only return active beliefs so that
-    revised beliefs can never be used as contradiction candidates. The SQL
-    text assertion below is the only way to verify this with the mock
-    connection in place.
-    """
+    """Tests documenting retrieval behavior regarding belief status."""
 
     @patch("membrain.retrieval.retriever.get_connection")
-    def test_retriever_filters_to_active_beliefs(self, mock_get_conn):
-        """Operational retrieval SQL must filter by status = 'active'."""
+    def test_retriever_defaults_to_active_beliefs(self, mock_get_conn):
+        """Operational retrieval SQL defaults to active beliefs."""
         from membrain.retrieval import BeliefRetriever
         from membrain.embeddings import EmbeddingProvider, EmbeddingResult, EXPECTED_EMBEDDING_DIMENSION
 
@@ -606,7 +602,8 @@ class TestRetrievalStatusBehavior:
         retriever.retrieve_similar_beliefs("test")
 
         assert captured["sql"] is not None
-        assert "status = 'active'" in captured["sql"]
+        assert "status IN (%s)" in captured["sql"]
+        assert mock_conn._cursor.execute_calls[0][1][1] == "active"
 
 
 # Test fixture for consistent test vectors

@@ -13,18 +13,34 @@ except ImportError:
 
 @dataclass
 class ContradictionAssessment:
-    """Result of contradiction evaluation.
+    """Result of evidence-to-belief relationship evaluation.
     
     Attributes:
         contradicts: Whether the evidence contradicts the belief
+        relationship: One of 'contradicts', 'supports', or 'unrelated'
         reasoning: Human-readable explanation of the assessment
         proposed_confidence: Optional model-proposed confidence (MODEL PROPOSAL only, not authoritative)
     """
     contradicts: bool
     reasoning: str
     proposed_confidence: Optional[float] = None  # MODEL PROPOSAL only, not authoritative
+    relationship: Optional[str] = None
     
     def __post_init__(self):
+        if self.relationship is None:
+            self.relationship = (
+                "contradicts"
+                if self.contradicts
+                else ("supports" if self.proposed_confidence is not None else "unrelated")
+            )
+        if self.relationship not in ("contradicts", "supports", "unrelated"):
+            raise ValueError(
+                "relationship must be one of 'contradicts', 'supports', or 'unrelated'"
+            )
+        if self.contradicts and self.relationship != "contradicts":
+            raise ValueError("contradicts=True requires relationship='contradicts'")
+        if not self.contradicts and self.relationship == "contradicts":
+            raise ValueError("relationship='contradicts' requires contradicts=True")
         if self.proposed_confidence is not None:
             if not (0.0 <= self.proposed_confidence <= 1.0):
                 raise ValueError(f"proposed_confidence must be in [0.0, 1.0], got {self.proposed_confidence}")
@@ -59,10 +75,16 @@ SEMANTIC SIMILARITY IS NOT CONTRADICTION. Evidence discussing the same topic but
 OUTPUT FORMAT:
 You MUST respond with ONLY a JSON object with these exact fields:
 {
+  "relationship": "contradicts"|"supports"|"unrelated",
   "contradicts": true|false,
   "reasoning": "concise explanation (1-2 sentences)",
   "proposed_confidence": null|0.0-1.0
 }
+
+Set contradicts=true only when relationship is "contradicts".
+For "supports" or "unrelated", set contradicts=false.
+Use proposed_confidence only as an advisory estimate of the belief's updated confidence;
+use null when there is not enough signal to estimate confidence.
 
 Do not include any other text, explanation, or formatting."""
 
@@ -130,7 +152,7 @@ class BedrockReasoningClient:
 
 EVIDENCE: {evidence_content}
 
-Does the evidence contradict the belief? Respond with ONLY the JSON object."""
+Classify the evidence's relationship to the belief as contradicts, supports, or unrelated. Respond with ONLY the JSON object."""
     
     def _parse_response(self, response_text: str) -> ContradictionAssessment:
         """Parse and validate the model's JSON response."""
@@ -145,13 +167,29 @@ Does the evidence contradict the belief? Respond with ONLY the JSON object."""
         if "reasoning" not in data:
             raise ValidationError("Response missing required field: 'reasoning'")
         
+        relationship = data.get("relationship")
         contradicts = data["contradicts"]
         reasoning = data["reasoning"]
         proposed_confidence = data.get("proposed_confidence")
         
         # Validate types
+        if relationship is not None:
+            if not isinstance(relationship, str):
+                raise ValidationError(
+                    f"'relationship' must be string, got {type(relationship).__name__}"
+                )
+            relationship = relationship.strip().lower()
+            if relationship not in ("contradicts", "supports", "unrelated"):
+                raise ValidationError(
+                    "'relationship' must be one of: contradicts, supports, unrelated"
+                )
         if not isinstance(contradicts, bool):
             raise ValidationError(f"'contradicts' must be boolean, got {type(contradicts).__name__}")
+        if relationship is not None:
+            if contradicts and relationship != "contradicts":
+                raise ValidationError("contradicts=true requires relationship='contradicts'")
+            if not contradicts and relationship == "contradicts":
+                raise ValidationError("relationship='contradicts' requires contradicts=true")
         if not isinstance(reasoning, str) or not reasoning.strip():
             raise ValidationError("'reasoning' must be a non-empty string")
         if proposed_confidence is not None:
@@ -164,7 +202,8 @@ Does the evidence contradict the belief? Respond with ONLY the JSON object."""
         return ContradictionAssessment(
             contradicts=contradicts,
             reasoning=reasoning.strip(),
-            proposed_confidence=proposed_confidence
+            proposed_confidence=proposed_confidence,
+            relationship=relationship,
         )
     
     def evaluate_evidence(
